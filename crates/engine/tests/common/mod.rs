@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use engine::{BuffValues, Config, Flower, Grade, Millis, Rules, StarCost};
+use engine::{
+    BuffValues, Config, Flower, Grade, Millis, PlayerFlower, PlayerState, Rng, Rules, StarCost,
+};
 
 /// 北京时间（+08:00）的某一刻
 pub fn at(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Millis {
@@ -134,4 +136,40 @@ pub fn plot_costs() -> BTreeMap<usize, i64> {
 
 pub fn config() -> Config {
     Config::new(rules(), flowers(), level_xp(), plot_costs()).expect("test config is valid")
+}
+
+pub fn fresh(config: &Config) -> PlayerState {
+    PlayerState::new(config, NOW)
+}
+
+/// 玩家和这种花的关系，没有就新建一个
+pub fn pf<'a>(s: &'a mut PlayerState, flower_id: &str) -> &'a mut PlayerFlower {
+    s.flowers.entry(flower_id.to_owned()).or_default()
+}
+
+/// 种好并浇好水
+pub fn grow(config: &Config, s: &mut PlayerState, plot: usize, flower_id: &str, at: Millis) {
+    s.plant(config, plot, flower_id, at).expect("plant");
+    s.water_plot(config, plot, at).expect("water");
+}
+
+/// 按顺序吐出给定的随机数，用完再从头来，让结果固定
+pub struct Scripted {
+    values: Vec<f64>,
+    next: usize,
+}
+
+pub fn rng_of(values: &[f64]) -> Scripted {
+    Scripted {
+        values: values.to_vec(),
+        next: 0,
+    }
+}
+
+impl Rng for Scripted {
+    fn next_f64(&mut self) -> f64 {
+        let v = self.values[self.next % self.values.len()];
+        self.next += 1;
+        v
+    }
 }
