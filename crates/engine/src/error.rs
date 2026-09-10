@@ -24,6 +24,7 @@ pub enum ActionError {
     NotEnoughFlowerCoins,
     NotEnoughWater,
     NotEnoughEssence,
+    NotEnoughStock,
     PlotsMaxed,
     /// 等级不够升星；level 是开放升星的等级
     StarsLocked {
@@ -33,6 +34,8 @@ pub enum ActionError {
     NoBuffInSlot,
     RerollPending,
     NoPendingReroll,
+    NoSuchOrderSlot,
+    OrderCoolingDown,
 }
 
 impl ActionError {
@@ -54,12 +57,15 @@ impl ActionError {
             ActionError::NotEnoughFlowerCoins => "not_enough_flower_coins",
             ActionError::NotEnoughWater => "not_enough_water",
             ActionError::NotEnoughEssence => "not_enough_essence",
+            ActionError::NotEnoughStock => "not_enough_stock",
             ActionError::PlotsMaxed => "plots_maxed",
             ActionError::StarsLocked { .. } => "stars_locked",
             ActionError::MaxStars => "max_stars",
             ActionError::NoBuffInSlot => "no_buff_in_slot",
             ActionError::RerollPending => "reroll_pending",
             ActionError::NoPendingReroll => "no_pending_reroll",
+            ActionError::NoSuchOrderSlot => "no_such_order_slot",
+            ActionError::OrderCoolingDown => "order_cooling_down",
         }
     }
 }
@@ -83,12 +89,15 @@ impl fmt::Display for ActionError {
             ActionError::NotEnoughFlowerCoins => "花币不够",
             ActionError::NotEnoughWater => "水不够",
             ActionError::NotEnoughEssence => "精华不够",
+            ActionError::NotEnoughStock => "仓库里的花不够",
             ActionError::PlotsMaxed => "土地已经买满了",
             ActionError::StarsLocked { level } => return write!(f, "{level} 级开放升星"),
             ActionError::MaxStars => "已经满星了",
             ActionError::NoBuffInSlot => "这个星位还没有 buff",
             ActionError::RerollPending => "先决定上一次刷新的结果",
             ActionError::NoPendingReroll => "没有待选的 buff",
+            ActionError::NoSuchOrderSlot => "没有这个订单位",
+            ActionError::OrderCoolingDown => "新订单还没来",
         };
         f.write_str(msg)
     }
