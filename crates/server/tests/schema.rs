@@ -1,0 +1,143 @@
+//! 数据库约束的冒烟测试：确认第一版表结构能挡住明显不对的数据。
+
+use sqlx::PgPool;
+
+async fn new_player(db: &PgPool, username: &str) -> i64 {
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO accounts (username, password_hash, nickname) VALUES ($1, 'x', $1) RETURNING id",
+    )
+    .bind(username)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO players (account_id, coins, flower_coins, water, water_at, level, xp)
+         VALUES ($1, 0, 0, 120, now(), 1, 0)",
+    )
+    .bind(id)
+    .execute(db)
+    .await
+    .unwrap();
+    id
+}
+
+async fn add_daisy(db: &PgPool) {
+    sqlx::query(
+        r#"INSERT INTO flowers (id, name, grade, unlock_level, unlock_cost, grow_seconds, harvest_qty,
+               harvest_coins, order_price, xp, essence, asset, available_from, stars, reroll_cost, buffs)
+           VALUES ('daisy', '雏菊', 'ding', 1, 0, 60, 1, 1, 3, 1, 1, 'flowers/daisy.png',
+               '2026-12-01T00:00:00+08:00',
+               '[{"essence":1,"coins":1},{"essence":2,"coins":2},{"essence":3,"coins":3}]',
+               10, '{"essence":[1,2,3,4,5],"coins":[1,1,1,1,1],"grow":[4,8,12,16,20]}')"#,
+    )
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn usernames_are_unique_ignoring_case(db: PgPool) {
+    new_player(&db, "Alice").await;
+    let dup = sqlx::query(
+        "INSERT INTO accounts (username, password_hash, nickname) VALUES ('alice', 'x', 'a')",
+    )
+    .execute(&db)
+    .await;
+    assert!(dup.is_err());
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn one_session_per_account(db: PgPool) {
+    let id = new_player(&db, "bob").await;
+    let insert = "INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + interval '30 days')";
+    sqlx::query(insert)
+        .bind(vec![1u8])
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let second = sqlx::query(insert)
+        .bind(vec![2u8])
+        .bind(id)
+        .execute(&db)
+        .await;
+    assert!(
+        second.is_err(),
+        "a second session for the same account must be rejected"
+    );
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn plot_stage_must_match_its_fields(db: PgPool) {
+    let id = new_player(&db, "carol").await;
+    add_daisy(&db).await;
+
+    // 空地
+    sqlx::query("INSERT INTO plots (account_id, idx) VALUES ($1, 0)")
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+    // 已播种、等浇水
+    sqlx::query("INSERT INTO plots (account_id, idx, stage, flower_id, planted_at) VALUES ($1, 1, 'planted', 'daisy', now())")
+        .bind(id).execute(&db).await.unwrap();
+    // 已浇水在长
+    sqlx::query(
+        "INSERT INTO plots (account_id, idx, stage, flower_id, planted_at, watered_at, grow_ms)
+                 VALUES ($1, 2, 'growing', 'daisy', now(), now(), 60000)",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // 说是空地却有花
+    let bad = sqlx::query("INSERT INTO plots (account_id, idx, stage, flower_id, planted_at) VALUES ($1, 3, 'empty', 'daisy', now())")
+        .bind(id).execute(&db).await;
+    assert!(bad.is_err());
+    // 说在长却没浇水
+    let bad = sqlx::query("INSERT INTO plots (account_id, idx, stage, flower_id, planted_at) VALUES ($1, 4, 'growing', 'daisy', now())")
+        .bind(id).execute(&db).await;
+    assert!(bad.is_err());
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn flowers_in_use_cannot_be_deleted(db: PgPool) {
+    let id = new_player(&db, "dave").await;
+    add_daisy(&db).await;
+    sqlx::query(
+        "INSERT INTO player_flowers (account_id, flower_id, stock) VALUES ($1, 'daisy', 5)",
+    )
+    .bind(id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let delete = sqlx::query("DELETE FROM flowers WHERE id = 'daisy'")
+        .execute(&db)
+        .await;
+    assert!(delete.is_err());
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn order_slot_is_either_an_order_or_cooling_down(db: PgPool) {
+    let id = new_player(&db, "erin").await;
+    sqlx::query(
+        r#"INSERT INTO orders (account_id, slot, items, reward_coins, reward_flower_coins, reward_xp, created_at)
+           VALUES ($1, 0, '[{"flower_id":"daisy","qty":3}]', 10, 1, 2, now())"#,
+    )
+    .bind(id).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO orders (account_id, slot, ready_at) VALUES ($1, 1, now() + interval '10 seconds')")
+        .bind(id).execute(&db).await.unwrap();
+
+    let neither = sqlx::query("INSERT INTO orders (account_id, slot) VALUES ($1, 2)")
+        .bind(id)
+        .execute(&db)
+        .await;
+    assert!(neither.is_err());
+    let fourth =
+        sqlx::query("INSERT INTO orders (account_id, slot, ready_at) VALUES ($1, 3, now())")
+            .bind(id)
+            .execute(&db)
+            .await;
+    assert!(fourth.is_err(), "only three order slots");
+}
