@@ -10,6 +10,8 @@ use crate::{Config, Millis};
 pub const MAX_STARS: usize = 3;
 /// buff 有几级
 pub const TIERS: usize = 5;
+/// 同时最多几张订单
+pub const ORDER_SLOTS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,6 +118,35 @@ pub struct Water {
     pub at: Millis,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderItem {
+    pub flower_id: String,
+    pub qty: i64,
+}
+
+/// 交一张订单拿到的东西
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reward {
+    pub coins: i64,
+    pub flower_coins: i64,
+    pub xp: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Order {
+    pub items: Vec<OrderItem>,
+    pub reward: Reward,
+    pub created_at: Millis,
+}
+
+/// 一个订单位：要么有一张订单，要么在冷却
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum OrderSlot {
+    Open(Order),
+    Cooling { ready_at: Millis },
+}
+
 /// 一个玩家的全部状态
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerState {
@@ -132,10 +163,11 @@ pub struct PlayerState {
     pub flowers: BTreeMap<String, PlayerFlower>,
     /// 同一时间最多一个
     pub pending_reroll: Option<PendingReroll>,
+    pub orders: [OrderSlot; ORDER_SLOTS],
 }
 
 impl PlayerState {
-    /// 新玩家：开局的金币、花币和地，水是满的
+    /// 新玩家：开局的金币、花币和地，水是满的；订单位马上可以出订单（见 [`PlayerState::refresh_orders`]）
     pub fn new(config: &Config, now: Millis) -> Self {
         let rules = config.rules();
         PlayerState {
@@ -150,6 +182,7 @@ impl PlayerState {
             plots: vec![Plot::Empty; rules.start_plots],
             flowers: BTreeMap::new(),
             pending_reroll: None,
+            orders: std::array::from_fn(|_| OrderSlot::Cooling { ready_at: now }),
         }
     }
 

@@ -6,7 +6,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `crates/engine` | 玩法规则（纯函数，时间和随机数由外面传入），从 TS 原型移植中 |
+| `crates/engine` | 玩法规则：播种、浇水、收获、仓库、订单、升级、解锁、买地、升星。纯函数，时间和随机数由外面传入 |
 | `crates/server` | 游戏服务端：axum（HTTP + WebSocket）+ sqlx（PostgreSQL） |
 | `migrations/` | 数据库表结构 |
 | `content/flowers/*.yaml` | 每朵花一个配置文件，之后用 garden-admin 校验后导入数据库 |
@@ -21,6 +21,7 @@ docker compose up -d db     # 起一个 Postgres，端口 54329（不会和已�
 cp .env.example .env        # 想用自己已有的 Postgres，就改 .env 里的 DATABASE_URL
 cargo run -p server         # 启动时自动建表，然后打开 http://localhost:8080/healthz
 cargo test --workspace      # 测试会在 DATABASE_URL 那台库上自动建临时库，需要建库权限
+cargo test -p engine        # 只测玩法规则，不需要数据库
 ```
 
 提交前和 CI 一样检查一遍：

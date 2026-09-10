@@ -56,3 +56,9 @@ pub(crate) fn pick_weighted(rng: &mut impl Rng, weights: &[u32]) -> usize {
     }
     weights.len() - 1
 }
+
+/// 在 min..=max 里等概率取一个整数
+pub(crate) fn pick_between(rng: &mut impl Rng, min: i64, max: i64) -> i64 {
+    let span = usize::try_from(max - min + 1).unwrap_or(1);
+    min + pick_index(rng, span) as i64
+}

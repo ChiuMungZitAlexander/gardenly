@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use engine::{ActionError, FlowerStatus, NextPlot, PlayerState, Plot, Water, Yield};
+use engine::{ActionError, FlowerStatus, NextPlot, OrderSlot, PlayerState, Plot, Water, Yield};
 
 fn planted(flower_id: &str, at: i64) -> Plot {
     Plot::Planted {
@@ -22,6 +22,11 @@ fn a_new_player_starts_with_coins_full_water_and_empty_plots() {
     assert_eq!(s.plots, [Plot::Empty, Plot::Empty]);
     assert!(s.flowers.is_empty());
     assert_eq!(s.pending_reroll, None);
+    assert!(
+        s.orders
+            .iter()
+            .all(|o| *o == OrderSlot::Cooling { ready_at: NOW })
+    );
 }
 
 mod plant {
