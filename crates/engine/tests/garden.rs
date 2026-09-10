@@ -104,6 +104,34 @@ mod plant {
     }
 }
 
+mod clear {
+    use super::*;
+
+    #[test]
+    fn empties_a_planted_plot_without_using_water() {
+        let c = config();
+        let mut s = fresh(&c);
+        s.plant(&c, 0, "fast", NOW).unwrap();
+        assert_eq!(s.clear_plot(0), Ok(()));
+        assert_eq!(s.plots[0], Plot::Empty);
+        assert_eq!(s.water_now(&c, NOW), 5);
+        // 清空后马上能种别的
+        assert_eq!(s.plant(&c, 0, "mid", NOW), Ok(()));
+    }
+
+    #[test]
+    fn refuses_a_watered_or_empty_plot() {
+        let c = config();
+        let mut s = fresh(&c);
+        grow(&c, &mut s, 0, "fast", NOW);
+        let before = s.clone();
+        assert_eq!(s.clear_plot(0), Err(ActionError::AlreadyWatered));
+        assert_eq!(s.clear_plot(1), Err(ActionError::PlotEmpty));
+        assert_eq!(s.clear_plot(2), Err(ActionError::NoSuchPlot));
+        assert_eq!(s, before);
+    }
+}
+
 mod water {
     use super::*;
 

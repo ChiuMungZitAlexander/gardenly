@@ -1,4 +1,4 @@
-//! 地块：播种 → 浇水 → 成熟 → 收获；还有解锁花和买地。
+//! 地块：播种 → 浇水 → 成熟 → 收获，没浇水之前可以铲掉；还有解锁花和买地。
 
 use crate::{ActionError, Config, Millis, PlayerState, Plot, Yield};
 
@@ -86,6 +86,19 @@ impl PlayerState {
             planted_at: now,
         };
         Ok(())
+    }
+
+    /// 铲除：播了种、还没浇水的地清回空地。种子不要钱，所以什么也不退；浇过水的不能铲
+    pub fn clear_plot(&mut self, plot: usize) -> Result<(), ActionError> {
+        match self.plots.get(plot) {
+            None => Err(ActionError::NoSuchPlot),
+            Some(Plot::Empty) => Err(ActionError::PlotEmpty),
+            Some(Plot::Growing { .. }) => Err(ActionError::AlreadyWatered),
+            Some(Plot::Planted { .. }) => {
+                self.plots[plot] = Plot::Empty;
+                Ok(())
+            }
+        }
     }
 
     /// 给播了种的地浇水，开始计时；成熟时间按现在的时间 buff 算好，之后不再变
