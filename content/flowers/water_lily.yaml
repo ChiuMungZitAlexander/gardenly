@@ -1,0 +1,24 @@
+id: water_lily
+name: 睡莲
+description: 只在平静的水面上慢慢舒展开。
+rarity: epic
+unlock_level: 14
+unlock_cost: 15000
+grow_seconds: 3000
+seed_cost: 160
+sell_price: 710
+xp: 55
+asset: flowers/water_lily.png
+available_from: 2026-12-01T00:00:00+08:00
+
+# 升星
+essence: 5                          # 每次收获掉几个本花精华
+stars:                              # 升到 1、2、3 星各要：本花精华、金币
+  - { essence: 180, coins: 6400 }
+  - { essence: 450, coins: 19200 }
+  - { essence: 900, coins: 51200 }
+reroll_cost: 9600                   # 刷新一个 buff 要多少金币
+buffs:                              # 1–5 级 buff 的数值（越高级越难出）
+  essence: [5, 10, 15, 20, 25]      # 每次收获多掉几个本花精华
+  coins: [36, 71, 107, 142, 213]    # 每次收获多拿几个金币
+  grow: [4, 8, 12, 16, 20]          # 成熟时间缩短百分之几

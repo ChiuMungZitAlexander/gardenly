@@ -1,0 +1,24 @@
+id: lily
+name: 百合
+description: 开得慢一点，但很值得等。
+rarity: rare
+unlock_level: 8
+unlock_cost: 1500
+grow_seconds: 1200
+seed_cost: 60
+sell_price: 250
+xp: 26
+asset: flowers/lily.png
+available_from: 2026-12-01T00:00:00+08:00
+
+# 升星
+essence: 2                          # 每次收获掉几个本花精华
+stars:                              # 升到 1、2、3 星各要：本花精华、金币
+  - { essence: 72, coins: 2400 }
+  - { essence: 180, coins: 7200 }
+  - { essence: 360, coins: 19200 }
+reroll_cost: 3600                   # 刷新一个 buff 要多少金币
+buffs:                              # 1–5 级 buff 的数值（越高级越难出）
+  essence: [2, 4, 6, 8, 10]         # 每次收获多掉几个本花精华
+  coins: [13, 25, 38, 50, 75]       # 每次收获多拿几个金币
+  grow: [4, 8, 12, 16, 20]          # 成熟时间缩短百分之几

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "garden",
+      "runtimeExecutable": "bunx",
+      "runtimeArgs": ["vite", "--port", "5181", "--strictPort"],
+      "port": 5181
+    },
+    {
+      "name": "garden-agy",
+      "runtimeExecutable": "bunx",
+      "runtimeArgs": ["vite", "../my-garden-agy", "--port", "5182", "--strictPort"],
+      "port": 5182
+    }
+  ]
+}

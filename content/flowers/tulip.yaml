@@ -1,0 +1,24 @@
+id: tulip
+name: 郁金香
+description: 颜色饱满，花店里最好卖的一种。
+rarity: common
+unlock_level: 3
+unlock_cost: 50
+grow_seconds: 120
+seed_cost: 8
+sell_price: 23
+xp: 5
+asset: flowers/tulip.png
+available_from: 2026-12-01T00:00:00+08:00
+
+# 升星
+essence: 1                         # 每次收获掉几个本花精华
+stars:                             # 升到 1、2、3 星各要：本花精华、金币
+  - { essence: 192, coins: 320 }
+  - { essence: 480, coins: 960 }
+  - { essence: 960, coins: 2560 }
+reroll_cost: 480                   # 刷新一个 buff 要多少金币
+buffs:                             # 1–5 级 buff 的数值（越高级越难出）
+  essence: [1, 2, 3, 4, 5]         # 每次收获多掉几个本花精华
+  coins: [1, 2, 3, 5, 7]           # 每次收获多拿几个金币
+  grow: [4, 8, 12, 16, 20]         # 成熟时间缩短百分之几
