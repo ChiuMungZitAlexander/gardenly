@@ -1,59 +1,44 @@
-# 花园原型（数据驱动版）
+# 梦幻花园
 
-验证"花由配置文件控制、每周上新不用改代码"：种花 → 收获拿金币和经验 → 升级解锁新花 → 买地。
+种花、浇水、收获、交订单的养成游戏。玩法规则只在服务端运行，客户端只发操作。
 
-## 运行
+## 目录
+
+| 路径 | 内容 |
+|---|---|
+| `crates/engine` | 玩法规则（纯函数，时间和随机数由外面传入），从 TS 原型移植中 |
+| `crates/server` | 游戏服务端：axum（HTTP + WebSocket）+ sqlx（PostgreSQL） |
+| `migrations/` | 数据库表结构 |
+| `content/flowers/*.yaml` | 每朵花一个配置文件，之后用 garden-admin 校验后导入数据库 |
+| `src/`、`index.html`、`package.json` | 旧的 TypeScript 网页原型，规则移植完成后删除 |
+
+## 本地开发
+
+需要 Rust 1.94 以上和一个 PostgreSQL。
 
 ```bash
-bun install      # 第一次运行前装依赖
-bun run dev      # 打开 http://localhost:5180
-bun run test     # 单元测试
-bun run sim      # 不开网页，模拟两种玩家玩 30 天（收集、升星），对比节奏（见下面「数值」）
-bun run demo -- 2026-12-14T00:00:00+08:00   # 列出某个时间点能种的花
+docker compose up -d db     # 起一个 Postgres，端口 54329（不会和已有的 5432 冲突）
+cp .env.example .env        # 想用自己已有的 Postgres，就改 .env 里的 DATABASE_URL
+cargo run -p server         # 启动时自动建表，然后打开 http://localhost:8080/healthz
+cargo test --workspace      # 测试会在 DATABASE_URL 那台库上自动建临时库，需要建库权限
 ```
 
-## 加一朵新花
+提交前和 CI 一样检查一遍：
 
-在 `content/flowers/` 里加一个 `<id>.yaml`，页面会自动刷新，新花马上出现。写错了页面会直接列出哪个文件、哪个字段有问题。
-`available_from` 设成以后的时间，就会显示"⏳ 几月几号上新"，到点自动放出；上新后一周内带 NEW 标记。
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
 
-## 花的字段
+## 数据库
 
-除了名字、稀有度、成熟时间、种子价、售价、经验，还有：
-- `unlock_level`：几级开放；`unlock_cost`：开放后还要花多少金币解锁（不写就是 0，到等级自动解锁）
-- `available_from` / `available_until`：上线、下线时间（必须带时区）
+表结构在 `migrations/0001_init.sql`，服务端启动时自动执行。正式环境第一次部署之前直接改这个文件；部署之后只追加新的迁移文件。
 
-升星（20 级开放；开放等级和 buff 各级概率在 `src/game/config.ts`）：
-- `essence`：每次收获掉几个本花精华（精华只能升这种花自己）
-- `stars`：升到 1、2、3 星各要多少本花精华和金币，正好 3 项
-- `reroll_cost`：刷新一个 buff 要多少金币
-- `buffs.essence` / `buffs.coins` / `buffs.grow`：1–5 级 buff 的数值（多掉几个精华 / 多拿几个金币 / 成熟时间缩短百分之几），各正好 5 个、后一级不能比前一级小；三个 5 级时间 buff 加起来不能超过 90
+## 旧的网页原型
 
-## 数值
-
-花以外的数值在 `src/game/config.ts`：初始金币、地价、每块地的开放等级、升级经验曲线。
-改完跑 `bun run sim`，它同时模拟两种玩家：
-- A：一直在线
-- B：8:00–24:00 每 2 小时上线一次、每次 10 分钟（第一次 30 分钟），0–8 点睡觉
-
-两种玩家都玩到第 30 天（收集齐之后继续升星、刷新）。输出每种花的首次收获时间、升到 1/2/3 星是第几天、升到 5/10/15/20/25 级的时间、收集齐和全部满星的时间、每天结束时的等级 / 地 / 金币 / 总星数 / 当天刷新次数，以及第 30 天手上的 buff。
-当前目标：B 第 7–10 天到 20 级（参考公开攻略里不花钱玩家 1–20 级 7–10 天），A 约第 3 天。
-
-## 文件
-
-| 文件 | 内容 |
-|---|---|
-| `content/flowers/*.yaml` | 每朵花一个文件 |
-| `src/flowers/catalog.ts` | 花的校验和查询（Node、网页共用） |
-| `src/game/config.ts` | 花以外的数值：初始金币、地价、升级经验 |
-| `src/game/engine.ts` | 核心玩法逻辑，纯 TypeScript，不碰页面 |
-| `src/game/strategy.ts` | 自动玩的决策（网页自动游戏和 `bun run sim` 共用） |
-| `src/web/main.ts` | 网页界面和调试面板 |
-| `src/web/bot.ts` | 网页自动游戏：像玩家一样点按钮 |
-
-## 自动游戏
-
-dev 版页面右下角「🤖 自动游戏」：以观看速度开始，橙色框标出要点的按钮，面板里能调速度（慢 / 正常 / 快 / 极速）、暂停、退出。
-用单独的存档，不会动你自己的存档。没事可做时直接快进到下一块地成熟。玩到收集齐全部花（包括之后才上新的）为止，结束后面板里列出里程碑。
-
-也可以直接打开 `http://localhost:5180/?bot&pace=0`（极速）。控制台执行 `__bot.report()` 拿完整记录。
+```bash
+bun install
+bun run dev      # http://localhost:5180
+bun run test
+bun run sim      # 两种玩家玩 30 天的数值模拟
+```
