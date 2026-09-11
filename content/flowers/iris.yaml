@@ -1,13 +1,14 @@
 id: iris
 name: 鸢尾
 description: 花形像展翅的蝴蝶，懂花的人才会种。
-rarity: rare
+grade: yi                           # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 12
-unlock_cost: 8000
-grow_seconds: 2400
-seed_cost: 120
-sell_price: 540
-xp: 45
+unlock_cost: 8000                   # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 2400                  # 浇水后多久成熟（秒）
+harvest_qty: 1                      # 每次收获几朵，进仓库
+harvest_coins: 108                  # 每次收获给的金币
+order_price: 540                    # 订单里每朵值多少金币
+xp: 45                              # 每次收获给的经验
 asset: flowers/iris.png
 available_from: 2026-12-01T00:00:00+08:00
 

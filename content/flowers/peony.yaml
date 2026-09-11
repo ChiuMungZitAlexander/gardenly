@@ -1,13 +1,14 @@
 id: peony
 name: 芍药
 description: 层层叠叠的花瓣，开一次能撑满整个花盆。
-rarity: rare
+grade: yi                           # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 10
-unlock_cost: 3000
-grow_seconds: 1800
-seed_cost: 90
-sell_price: 390
-xp: 35
+unlock_cost: 3000                   # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 1800                  # 浇水后多久成熟（秒）
+harvest_qty: 1                      # 每次收获几朵，进仓库
+harvest_coins: 78                   # 每次收获给的金币
+order_price: 390                    # 订单里每朵值多少金币
+xp: 35                              # 每次收获给的经验
 asset: flowers/peony.png
 available_from: 2026-12-01T00:00:00+08:00
 

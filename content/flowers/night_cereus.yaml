@@ -1,13 +1,14 @@
 id: night_cereus
 name: 昙花
 description: 等了很久，只为开那一下。
-rarity: epic
+grade: jia                          # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 18
-unlock_cost: 60000
-grow_seconds: 4200
-seed_cost: 240
-sell_price: 1080
-xp: 75
+unlock_cost: 60000                  # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 4200                  # 浇水后多久成熟（秒）
+harvest_qty: 1                      # 每次收获几朵，进仓库
+harvest_coins: 216                  # 每次收获给的金币
+order_price: 1080                   # 订单里每朵值多少金币
+xp: 75                              # 每次收获给的经验
 asset: flowers/night_cereus.png
 available_from: 2026-12-14T00:00:00+08:00
 

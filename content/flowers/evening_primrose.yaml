@@ -1,13 +1,14 @@
 id: evening_primrose
 name: 月见草
 description: 傍晚才开，睡前种下，第二天一早收。
-rarity: rare
+grade: yi                            # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 7
-unlock_cost: 1000
-grow_seconds: 14400
-seed_cost: 40
-sell_price: 380
-xp: 25
+unlock_cost: 1000                    # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 14400                  # 浇水后多久成熟（秒）
+harvest_qty: 1                       # 每次收获几朵，进仓库
+harvest_coins: 76                    # 每次收获给的金币
+order_price: 380                     # 订单里每朵值多少金币
+xp: 25                               # 每次收获给的经验
 asset: flowers/evening_primrose.png
 available_from: 2026-12-01T00:00:00+08:00
 
