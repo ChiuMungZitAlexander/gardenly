@@ -1,13 +1,14 @@
 id: lavender
 name: 薰衣草
 description: 收获的时候整个花园都是香的。
-rarity: uncommon
+grade: bing                        # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 5
-unlock_cost: 300
-grow_seconds: 600
-seed_cost: 30
-sell_price: 115
-xp: 15
+unlock_cost: 300                   # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 600                  # 浇水后多久成熟（秒）
+harvest_qty: 1                     # 每次收获几朵，进仓库
+harvest_coins: 23                  # 每次收获给的金币
+order_price: 115                   # 订单里每朵值多少金币
+xp: 15                             # 每次收获给的经验
 asset: flowers/lavender.png
 available_from: 2026-12-01T00:00:00+08:00
 

@@ -1,13 +1,14 @@
 id: night_jasmine
 name: 夜来香
 description: 夜里香气最浓，种上一整晚，醒来满园都是。
-rarity: epic
+grade: jia                           # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 11
-unlock_cost: 5000
-grow_seconds: 28800
-seed_cost: 200
-sell_price: 1800
-xp: 70
+unlock_cost: 5000                    # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 28800                  # 浇水后多久成熟（秒）
+harvest_qty: 1                       # 每次收获几朵，进仓库
+harvest_coins: 360                   # 每次收获给的金币
+order_price: 1800                    # 订单里每朵值多少金币
+xp: 70                               # 每次收获给的经验
 asset: flowers/night_jasmine.png
 available_from: 2026-12-01T00:00:00+08:00
 
