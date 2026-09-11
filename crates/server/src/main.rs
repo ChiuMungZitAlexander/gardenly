@@ -1,5 +1,9 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
 use anyhow::Context;
-use server::{AppState, Config, MIGRATOR, app};
+use server::auth::AuthSettings;
+use server::{AppState, Config, MIGRATOR, app, phone};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
@@ -18,14 +22,28 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("connect to the database")?;
     MIGRATOR.run(&db).await.context("run database migrations")?;
+    phone::warm_up();
+    tracing::warn!("短信是模拟的：验证码只打印在这个终端里，不会真的发出去");
+    let state = AppState {
+        auth: Arc::new(AuthSettings {
+            per_day: config.sms_per_day,
+            registration_open: config.registration_open,
+            ..AuthSettings::default()
+        }),
+        client_ip: config.client_ip.clone(),
+        ..AppState::new(db)
+    };
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port))
         .await
         .with_context(|| format!("listen on port {}", config.port))?;
     tracing::info!(port = config.port, "server listening");
-    axum::serve(listener, app(AppState { db }))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

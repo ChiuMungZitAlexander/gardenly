@@ -1,47 +1,101 @@
 //! 梦幻花园游戏服务端：HTTP + WebSocket，数据在 PostgreSQL。
 //!
 //! 现在有：读环境配置、连数据库、跑迁移、`GET /healthz`，
-//! 以及花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它）。
+//! 花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它），
+//! 以及手机号加短信验证码登录（[`auth`]，接口在 [`api`]）。
 
+pub mod api;
+pub mod auth;
+pub mod clock;
 pub mod config_store;
 pub mod phone;
+pub mod sms;
 
+use std::sync::Arc;
+
+use anyhow::anyhow;
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum_client_ip::ClientIpSource;
 use serde::Serialize;
 use sqlx::PgPool;
+
+use crate::auth::AuthSettings;
+use crate::clock::{Clock, SystemClock};
+use crate::sms::{ConsoleSms, SmsSender};
 
 /// 数据库迁移，文件在仓库根目录的 `migrations/`。
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
-/// 从环境变量读的配置（本地开发可以写在 `.env` 里）。
+/// 从环境变量读的配置（本地开发可以写在 `.env` 里，说明见 `.env.example`）。
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
     pub port: u16,
+    /// 客户端 IP 从哪里拿：本地直连用 `ConnectInfo`，在代理后面用代理写的请求头
+    pub client_ip: ClientIpSource,
+    /// 全站 24 小时内最多发几条短信
+    pub sms_per_day: i64,
+    /// 新号码能不能注册
+    pub registration_open: bool,
 }
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let database_url = std::env::var("DATABASE_URL")
-            .map_err(|_| anyhow::anyhow!("DATABASE_URL is not set (see .env.example)"))?;
-        let port = match std::env::var("PORT") {
-            Ok(p) => p
-                .parse()
-                .map_err(|_| anyhow::anyhow!("PORT must be a number, got {p:?}"))?,
-            Err(_) => 8080,
-        };
-        Ok(Self { database_url, port })
+            .map_err(|_| anyhow!("DATABASE_URL is not set (see .env.example)"))?;
+        let defaults = AuthSettings::default();
+        Ok(Self {
+            database_url,
+            port: env_or("PORT", 8080)?,
+            client_ip: env_or("CLIENT_IP_SOURCE", ClientIpSource::ConnectInfo)?,
+            sms_per_day: env_or("SMS_PER_DAY", defaults.per_day)?,
+            registration_open: env_or("REGISTRATION_OPEN", defaults.registration_open)?,
+        })
+    }
+}
+
+/// 读一个环境变量，没设就用默认值
+fn env_or<T>(name: &str, default: T) -> anyhow::Result<T>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    match std::env::var(name) {
+        Ok(v) => v
+            .parse()
+            .map_err(|e| anyhow!("{name}={v:?} is not valid: {e}")),
+        Err(_) => Ok(default),
     }
 }
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
+    pub clock: Arc<dyn Clock>,
+    pub sms: Arc<dyn SmsSender>,
+    pub auth: Arc<AuthSettings>,
+    pub client_ip: ClientIpSource,
+}
+
+impl AppState {
+    /// 系统时钟、模拟短信、默认设置、直连拿 IP
+    pub fn new(db: PgPool) -> Self {
+        Self {
+            db,
+            clock: Arc::new(SystemClock),
+            sms: Arc::new(ConsoleSms),
+            auth: Arc::new(AuthSettings::default()),
+            client_ip: ClientIpSource::ConnectInfo,
+        }
+    }
 }
 
 pub fn app(state: AppState) -> Router {
+    let client_ip = state.client_ip.clone();
     Router::new()
         .route("/healthz", get(healthz))
+        .merge(api::routes())
+        .layer(client_ip.into_extension())
         .with_state(state)
 }
 
