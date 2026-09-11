@@ -1,6 +1,7 @@
 //! 接口测试用的工具：可以拨的时钟、记下短信的假短信服务，以及发请求的小函数。
 
-#![allow(dead_code)]
+// 每个测试文件只用到其中一部分
+#![allow(dead_code, unused_imports)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -156,6 +157,27 @@ impl Server {
         let body = serde_json::json!({ "phone": phone });
         self.request("POST", "/api/sms/code", Some(body), ip, None)
             .await
+    }
+
+    pub async fn login(&self, phone: &str, code: &str) -> (StatusCode, Value) {
+        let body = serde_json::json!({ "phone": phone, "code": code });
+        self.request("POST", "/api/login", Some(body), IP, None)
+            .await
+    }
+
+    /// 发码再用收到的码登录，返回整个登录结果
+    pub async fn log_in(&self, phone: &str) -> Value {
+        let (status, body) = self.send_code(phone).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let normalized = server::phone::normalize(phone).unwrap();
+        let code = self.sms.last_code(&normalized).unwrap();
+        let (status, body) = self.login(phone, &code).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    pub async fn me(&self, token: &str) -> (StatusCode, Value) {
+        self.request("GET", "/api/me", None, IP, Some(token)).await
     }
 
     /// 加一个测试账号
