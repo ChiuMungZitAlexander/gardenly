@@ -1,4 +1,5 @@
-//! 手机号加短信验证码登录。
+//! 手机号加短信验证码登录。第一次登录成功就自动建号；
+//! 新登录会换一个新令牌、旧令牌立刻失效，同一时间只能一处登录。
 //!
 //! 这里只有规则和数据库读写，HTTP 接口在 [`crate::api`]。
 //! 所有时间都由调用方传入（见 [`crate::clock`]），测试不用等真实时间。
@@ -6,9 +7,12 @@
 use std::fmt;
 use std::net::IpAddr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use engine::Millis;
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool};
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 
 use crate::config_store::{to_millis, to_time};
@@ -34,6 +38,8 @@ pub struct AuthSettings {
     pub per_ip_per_hour: i64,
     /// 全站 24 小时内最多发几条，防止被人刷短信费
     pub per_day: i64,
+    /// 登录令牌多久过期
+    pub session_ttl: Millis,
     /// 新号码能不能注册
     pub registration_open: bool,
 }
@@ -47,6 +53,7 @@ impl Default for AuthSettings {
             per_phone_per_day: 10,
             per_ip_per_hour: 20,
             per_day: 500,
+            session_ttl: 30 * DAY,
             registration_open: true,
         }
     }
@@ -67,6 +74,15 @@ pub enum AuthError {
     IpLimit,
     /// 全站到了每天的上限，或者短信服务出错
     SmsUnavailable,
+    /// 没有能用的验证码：没发过、过期了，或者已经用过
+    NoCode,
+    /// 这个验证码输错太多次，作废了
+    TooManyWrongCodes,
+    WrongCode {
+        tries_left: i32,
+    },
+    /// 令牌不对、过期了，或者已经在别处登录
+    Unauthorized,
     Internal(anyhow::Error),
 }
 
@@ -80,6 +96,10 @@ impl AuthError {
             Self::PhoneLimit => "phone_limit",
             Self::IpLimit => "ip_limit",
             Self::SmsUnavailable => "sms_unavailable",
+            Self::NoCode => "code_expired",
+            Self::TooManyWrongCodes => "too_many_wrong_codes",
+            Self::WrongCode { .. } => "wrong_code",
+            Self::Unauthorized => "unauthorized",
             Self::Internal(_) => "internal",
         }
     }
@@ -98,6 +118,10 @@ impl fmt::Display for AuthError {
             Self::PhoneLimit => f.write_str("这个号码收到的验证码太多了，请明天再试"),
             Self::IpLimit => f.write_str("请求太频繁了，请稍后再试"),
             Self::SmsUnavailable => f.write_str("短信暂时发不出去，请稍后再试"),
+            Self::NoCode => f.write_str("验证码无效或已过期，请重新获取"),
+            Self::TooManyWrongCodes => f.write_str("验证码输错太多次了，请重新获取"),
+            Self::WrongCode { tries_left } => write!(f, "验证码不对，还能再试 {tries_left} 次"),
+            Self::Unauthorized => f.write_str("登录已失效，请重新登录"),
             Self::Internal(_) => f.write_str("服务器出错了，请稍后再试"),
         }
     }
@@ -230,6 +254,166 @@ pub async fn send_code(
     Ok(sent)
 }
 
+/// 账号里给客户端看的部分
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
+pub struct Account {
+    pub id: i64,
+    pub phone: String,
+    pub nickname: String,
+    pub avatar: Option<String>,
+}
+
+/// 登录成功
+#[derive(Debug, Clone, Serialize)]
+pub struct LoggedIn {
+    /// 之后的请求放在 `Authorization: Bearer <token>` 里
+    pub token: String,
+    /// 令牌什么时候过期（Unix 毫秒）
+    pub expires_at: Millis,
+    /// 这次是不是新注册的
+    pub new_account: bool,
+    pub account: Account,
+}
+
+/// 用验证码登录。号码还没有账号就自动建一个，昵称随机，比如「花友4821」。
+///
+/// 验证码只能用一次；输错会记次数，到上限就作废。登录成功会换掉这个账号原来的令牌。
+pub async fn login(
+    db: &PgPool,
+    settings: &AuthSettings,
+    now: Millis,
+    phone_input: &str,
+    code_input: &str,
+) -> Result<LoggedIn, AuthError> {
+    let phone = phone::normalize(phone_input)?;
+    let mut tx = db.begin().await?;
+
+    // 锁住这一行：同一个码同时登录两次，只有一次能成
+    let row: Option<(String, OffsetDateTime, i32)> = sqlx::query_as(
+        "SELECT code, expires_at, attempts FROM sms_codes WHERE phone = $1 FOR UPDATE",
+    )
+    .bind(&phone)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((code, _, attempts)) = row.filter(|(_, expires_at, _)| to_millis(*expires_at) > now)
+    else {
+        return Err(AuthError::NoCode);
+    };
+    if attempts >= settings.max_wrong_codes {
+        return Err(AuthError::TooManyWrongCodes);
+    }
+    if code_input.trim() != code {
+        let attempts = attempts + 1;
+        sqlx::query("UPDATE sms_codes SET attempts = $2 WHERE phone = $1")
+            .bind(&phone)
+            .bind(attempts)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let tries_left = settings.max_wrong_codes - attempts;
+        return Err(if tries_left > 0 {
+            AuthError::WrongCode { tries_left }
+        } else {
+            AuthError::TooManyWrongCodes
+        });
+    }
+    sqlx::query("DELETE FROM sms_codes WHERE phone = $1")
+        .bind(&phone)
+        .execute(&mut *tx)
+        .await?;
+
+    let now_time = to_time(now)?;
+    let existing: Option<Account> = sqlx::query_as(
+        "UPDATE accounts SET last_login_at = $2 WHERE phone = $1
+         RETURNING id, phone, nickname, avatar",
+    )
+    .bind(&phone)
+    .bind(now_time)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (account, new_account) = match existing {
+        Some(account) => (account, false),
+        None if !settings.registration_open => return Err(AuthError::RegistrationClosed),
+        None => {
+            let account = sqlx::query_as(
+                "INSERT INTO accounts (phone, nickname, created_at, last_login_at)
+                 VALUES ($1, $2, $3, $3)
+                 RETURNING id, phone, nickname, avatar",
+            )
+            .bind(&phone)
+            .bind(random_nickname()?)
+            .bind(now_time)
+            .fetch_one(&mut *tx)
+            .await?;
+            (account, true)
+        }
+    };
+
+    let token = new_token()?;
+    let expires_at = now + settings.session_ttl;
+    // 每个账号只有一行：新令牌直接替换旧的
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, account_id, created_at, expires_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (account_id) DO UPDATE
+         SET token_hash = EXCLUDED.token_hash, created_at = EXCLUDED.created_at,
+             expires_at = EXCLUDED.expires_at",
+    )
+    .bind(token_hash(&token))
+    .bind(account.id)
+    .bind(now_time)
+    .bind(to_time(expires_at)?)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(LoggedIn {
+        token,
+        expires_at,
+        new_account,
+        account,
+    })
+}
+
+/// 令牌对应的账号。令牌不对、过期、或者这个账号已经在别处重新登录，都是 [`AuthError::Unauthorized`]。
+pub async fn authenticate(db: &PgPool, now: Millis, token: &str) -> Result<Account, AuthError> {
+    sqlx::query_as(
+        "SELECT a.id, a.phone, a.nickname, a.avatar
+         FROM sessions s JOIN accounts a ON a.id = s.account_id
+         WHERE s.token_hash = $1 AND s.expires_at > $2",
+    )
+    .bind(token_hash(token))
+    .bind(to_time(now)?)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AuthError::Unauthorized)
+}
+
+/// 退出登录：令牌作废。令牌本来就无效也算成功。
+pub async fn logout(db: &PgPool, token: &str) -> Result<(), AuthError> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(token_hash(token))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// 32 字节随机数，URL 安全的 base64，43 个字符
+fn new_token() -> Result<String, AuthError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random token: {e}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// 库里只存令牌的 SHA-256，库泄露了也拿不到能用的令牌
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn random_nickname() -> Result<String, AuthError> {
+    Ok(format!("花友{}", random_digits(4)?))
+}
+
 /// 存验证码，替换掉这个号码之前的码
 async fn save_code(
     conn: &mut PgConnection,
@@ -293,6 +477,23 @@ mod tests {
             assert_eq!(code.len(), 6);
             assert!(code.bytes().all(|b| b.is_ascii_digit()));
         }
+    }
+
+    #[test]
+    fn tokens_are_random_and_only_their_hash_is_stored() {
+        let a = new_token().unwrap();
+        let b = new_token().unwrap();
+        assert_eq!(a.len(), 43);
+        assert_ne!(a, b);
+        assert_eq!(token_hash(&a).len(), 32);
+        assert_ne!(token_hash(&a), token_hash(&b));
+    }
+
+    #[test]
+    fn nicknames_look_like_hua_you_and_4_digits() {
+        let name = random_nickname().unwrap();
+        assert!(name.starts_with("花友"));
+        assert_eq!(name.chars().count(), 6);
     }
 
     #[test]

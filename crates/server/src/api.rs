@@ -1,11 +1,19 @@
 //! 登录前后用的 HTTP 接口。出错时统一返回 `{"code": "英文代码", "msg": "中文提示"}`，
-//! 有的错误多带一个字段（比如 `retry_after_ms`）。
+//! 有的错误多带一个字段（比如 `retry_after_ms`、`tries_left`）。
+//!
+//! ```text
+//! POST /api/sms/code  {"phone": "+852 9123 4567"}                 发验证码
+//! POST /api/login     {"phone": "+852 9123 4567", "code": "123456"} 登录，没有账号就注册
+//! GET  /api/me        Authorization: Bearer <token>                 我的账号
+//! POST /api/logout    Authorization: Bearer <token>                 退出登录
+//! ```
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequest, FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_client_ip::ClientIp;
 use serde::Deserialize;
@@ -13,11 +21,15 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::AppState;
-use crate::auth::{self, AuthError, CodeSent};
+use crate::auth::{self, Account, AuthError, CodeSent, LoggedIn};
 use crate::phone::PhoneError;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/api/sms/code", post(send_code))
+    Router::new()
+        .route("/api/sms/code", post(send_code))
+        .route("/api/login", post(login))
+        .route("/api/me", get(me))
+        .route("/api/logout", post(logout))
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,6 +60,64 @@ async fn send_code(
     )
     .await?;
     Ok(Json(sent))
+}
+
+#[derive(Debug, Deserialize)]
+struct Login {
+    phone: String,
+    code: String,
+}
+
+/// `POST /api/login {"phone": "+852 9123 4567", "code": "123456"}`
+async fn login(
+    State(state): State<AppState>,
+    Body(req): Body<Login>,
+) -> Result<Json<LoggedIn>, ApiError> {
+    let logged_in = auth::login(
+        &state.db,
+        &state.auth,
+        state.clock.now(),
+        &req.phone,
+        &req.code,
+    )
+    .await?;
+    Ok(Json(logged_in))
+}
+
+/// `GET /api/me`：令牌对应的账号
+async fn me(
+    State(state): State<AppState>,
+    Bearer(token): Bearer,
+) -> Result<Json<Account>, ApiError> {
+    Ok(Json(
+        auth::authenticate(&state.db, state.clock.now(), &token).await?,
+    ))
+}
+
+/// `POST /api/logout`：令牌作废
+async fn logout(
+    State(state): State<AppState>,
+    Bearer(token): Bearer,
+) -> Result<StatusCode, ApiError> {
+    auth::logout(&state.db, &token).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `Authorization: Bearer <token>` 里的令牌
+pub struct Bearer(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Bearer {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(|token| Self(token.trim().to_owned()))
+            .ok_or(ApiError::Auth(AuthError::Unauthorized))
+    }
 }
 
 /// JSON 请求体；格式不对时也按统一的错误格式返回
@@ -94,14 +164,20 @@ impl IntoResponse for ApiError {
                 StatusCode::TOO_MANY_REQUESTS
             }
             AuthError::SmsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            AuthError::NoCode | AuthError::TooManyWrongCodes | AuthError::WrongCode { .. } => {
+                StatusCode::BAD_REQUEST
+            }
+            AuthError::Unauthorized => StatusCode::UNAUTHORIZED,
             AuthError::Internal(err) => {
                 tracing::error!("{err:#}");
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
         let mut body = json!({ "code": e.code(), "msg": e.to_string() });
-        if let AuthError::TooSoon { retry_after } = e {
-            body["retry_after_ms"] = json!(retry_after);
+        match e {
+            AuthError::TooSoon { retry_after } => body["retry_after_ms"] = json!(retry_after),
+            AuthError::WrongCode { tries_left } => body["tries_left"] = json!(tries_left),
+            _ => {}
         }
         (status, Json(body)).into_response()
     }
