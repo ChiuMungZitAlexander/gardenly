@@ -1,0 +1,124 @@
+//! 真的跑一遍 garden-admin 命令。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use sqlx::PgPool;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// 在仓库根目录跑 garden-admin；database_url 为 None 时不给数据库地址
+fn garden_admin(args: &[&str], database_url: Option<&str>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_garden-admin"));
+    cmd.args(args).current_dir(repo_root());
+    // 不让 .env 或外面的 DATABASE_URL 混进来
+    cmd.env_remove("DATABASE_URL");
+    if let Some(url) = database_url {
+        cmd.env("DATABASE_URL", url);
+    }
+    cmd.output().expect("garden-admin runs")
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// sqlx::test 建的临时库的地址：把 DATABASE_URL 的库名换掉
+fn url_of(db: &PgPool) -> String {
+    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL is set for tests");
+    let name = db.connect_options().get_database().unwrap().to_owned();
+    let (server, _) = base.rsplit_once('/').unwrap();
+    format!("{server}/{name}")
+}
+
+fn real_content() -> engine::Config {
+    content::load_dir(&repo_root().join("content")).unwrap()
+}
+
+#[test]
+fn check_accepts_the_real_content() {
+    let o = garden_admin(&["check"], None);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let c = real_content();
+    assert_eq!(
+        stdout(&o),
+        format!(
+            "content 没问题：{} 种花，最多 {} 块地，最高 {} 级。\n",
+            c.flowers().len(),
+            c.rules().max_plots,
+            c.level_xp().len() + 1
+        )
+    );
+}
+
+#[test]
+fn check_lists_the_problems_and_fails() {
+    let dir = std::env::temp_dir().join(format!("garden-admin-check-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("flowers")).unwrap();
+    std::fs::write(dir.join("flowers/rose.yaml"), "id: [unclosed").unwrap();
+    let o = garden_admin(&["check", "--content", dir.to_str().unwrap()], None);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(err.contains("flowers/rose.yaml: "), "{err}");
+    assert!(err.contains("rules.yaml: "), "{err}");
+}
+
+#[test]
+fn import_needs_a_database_url() {
+    // 在临时目录里跑，免得读到仓库里的 .env
+    let content = repo_root().join("content");
+    let o = Command::new(env!("CARGO_BIN_EXE_garden-admin"))
+        .args([
+            "import",
+            "--dry-run",
+            "--content",
+            content.to_str().unwrap(),
+        ])
+        .current_dir(std::env::temp_dir())
+        .env_remove("DATABASE_URL")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("DATABASE_URL is not set"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn import_writes_the_real_content(db: PgPool) {
+    let url = url_of(&db);
+
+    let o = garden_admin(&["import", "--dry-run"], Some(&url));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let flowers = real_content().flowers().len();
+    assert!(
+        out.starts_with(&format!("新增的花（{flowers}）：")),
+        "{out}"
+    );
+    assert!(out.ends_with("这是 --dry-run，没有写入数据库。\n"), "{out}");
+
+    let o = garden_admin(&["import"], Some(&url));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).ends_with("导入完成，配置版本现在是 1。\n"),
+        "{}",
+        stdout(&o)
+    );
+
+    let o = garden_admin(&["import"], Some(&url));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "和数据库里一样，没有要导入的。\n");
+
+    let stored = server::config_store::load(&db).await.unwrap().unwrap();
+    assert_eq!(stored.version, 1);
+    assert_eq!(stored.config.flowers().len(), flowers);
+}

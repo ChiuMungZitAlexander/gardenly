@@ -1,0 +1,232 @@
+//! garden-admin：梦幻花园的管理命令，在仓库根目录运行。
+//!
+//! ```text
+//! garden-admin check                    只校验 content/，不连数据库
+//! garden-admin import --dry-run         校验并和数据库对比，不写
+//! garden-admin import                   写入数据库，配置版本加一
+//! garden-admin import --allow-change    改已有的花时要加这个
+//! ```
+//!
+//! 数据库地址读环境变量 `DATABASE_URL`（也可以写在 `.env` 里）。
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use server::config_store::{self, ImportOptions, ImportPlan, ImportResult};
+use sqlx::postgres::PgPoolOptions;
+
+#[derive(Debug, Parser)]
+#[command(name = "garden-admin", about = "梦幻花园的管理命令")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// 只校验花和全局数值，不连数据库
+    Check {
+        /// content 目录
+        #[arg(long, default_value = "content")]
+        content: PathBuf,
+    },
+    /// 校验后把花和全局数值导入数据库
+    Import {
+        /// content 目录
+        #[arg(long, default_value = "content")]
+        content: PathBuf,
+        /// 只和数据库对比，不写
+        #[arg(long)]
+        dry_run: bool,
+        /// 允许改已有的花
+        #[arg(long)]
+        allow_change: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let _ = dotenvy::dotenv();
+    match run(Cli::parse()).await {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("出错了：{err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<ExitCode> {
+    match cli.command {
+        Command::Check { content } => {
+            let Some(config) = load_content(&content) else {
+                return Ok(ExitCode::FAILURE);
+            };
+            println!(
+                "content 没问题：{} 种花，最多 {} 块地，最高 {} 级。",
+                config.flowers().len(),
+                config.rules().max_plots,
+                config.level_xp().len() + 1
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Import {
+            content,
+            dry_run,
+            allow_change,
+        } => {
+            let Some(config) = load_content(&content) else {
+                return Ok(ExitCode::FAILURE);
+            };
+            let url = std::env::var("DATABASE_URL")
+                .context("DATABASE_URL is not set (see .env.example)")?;
+            let db = PgPoolOptions::new()
+                .max_connections(2)
+                .connect(&url)
+                .await
+                .context("connecting to the database")?;
+            server::MIGRATOR
+                .run(&db)
+                .await
+                .context("running migrations")?;
+
+            let options = ImportOptions {
+                dry_run,
+                allow_change,
+            };
+            let report = config_store::import(&db, &config, options).await?;
+            for line in describe(&report.plan) {
+                println!("{line}");
+            }
+            let (message, code) = outcome(&report.result);
+            println!("{message}");
+            Ok(code)
+        }
+    }
+}
+
+/// 读并校验 content 目录；有问题就打印出来，返回 None
+fn load_content(dir: &Path) -> Option<engine::Config> {
+    match content::load_dir(dir) {
+        Ok(config) => Some(config),
+        Err(e) => {
+            eprintln!("{} 有 {} 个问题：", dir.display(), e.problems.len());
+            for p in &e.problems {
+                eprintln!("  - {p}");
+            }
+            None
+        }
+    }
+}
+
+/// 这次导入和库里相比的变化，一行一条
+fn describe(plan: &ImportPlan) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !plan.added.is_empty() {
+        lines.push(format!(
+            "新增的花（{}）：{}",
+            plan.added.len(),
+            plan.added.join(", ")
+        ));
+    }
+    if !plan.changed.is_empty() {
+        lines.push(format!("改了的花（{}）：", plan.changed.len()));
+        for c in &plan.changed {
+            lines.push(format!("  {}：{}", c.id, c.fields.join(", ")));
+        }
+    }
+    if !plan.not_in_files.is_empty() {
+        lines.push(format!(
+            "库里有、文件里没有的花（不会删除）：{}",
+            plan.not_in_files.join(", ")
+        ));
+    }
+    for (changed, what) in [
+        (plan.rules_changed, "全局数值"),
+        (plan.level_xp_changed, "每级经验"),
+        (plan.plot_costs_changed, "地价"),
+    ] {
+        if changed {
+            lines.push(format!("{what}：有变化"));
+        }
+    }
+    lines
+}
+
+fn outcome(result: &ImportResult) -> (String, ExitCode) {
+    match result {
+        ImportResult::NoChanges => (
+            "和数据库里一样，没有要导入的。".to_owned(),
+            ExitCode::SUCCESS,
+        ),
+        ImportResult::DryRun => (
+            "这是 --dry-run，没有写入数据库。".to_owned(),
+            ExitCode::SUCCESS,
+        ),
+        ImportResult::NeedsAllowChange => (
+            "要改已有的花：确认没问题后加 --allow-change 再运行一次。这次没有写入数据库。"
+                .to_owned(),
+            ExitCode::FAILURE,
+        ),
+        ImportResult::Imported { version } => (
+            format!("导入完成，配置版本现在是 {version}。"),
+            ExitCode::SUCCESS,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use server::config_store::FlowerChange;
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn import_flags_parse() {
+        let cli = Cli::parse_from(["garden-admin", "import", "--dry-run", "--content", "x"]);
+        let Command::Import {
+            content,
+            dry_run,
+            allow_change,
+        } = cli.command
+        else {
+            panic!("expected import");
+        };
+        assert_eq!(content, PathBuf::from("x"));
+        assert!(dry_run && !allow_change);
+    }
+
+    #[test]
+    fn describes_every_kind_of_change() {
+        let plan = ImportPlan {
+            added: vec!["rose".into(), "tulip".into()],
+            changed: vec![FlowerChange {
+                id: "daisy".into(),
+                fields: vec!["grow_seconds".into(), "xp".into()],
+            }],
+            not_in_files: vec!["old".into()],
+            rules_changed: true,
+            level_xp_changed: false,
+            plot_costs_changed: true,
+        };
+        assert_eq!(
+            describe(&plan),
+            [
+                "新增的花（2）：rose, tulip",
+                "改了的花（1）：",
+                "  daisy：grow_seconds, xp",
+                "库里有、文件里没有的花（不会删除）：old",
+                "全局数值：有变化",
+                "地价：有变化",
+            ]
+        );
+        assert!(describe(&ImportPlan::default()).is_empty());
+    }
+}
