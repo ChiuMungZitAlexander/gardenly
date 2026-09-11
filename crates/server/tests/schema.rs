@@ -2,14 +2,13 @@
 
 use sqlx::PgPool;
 
-async fn new_player(db: &PgPool, username: &str) -> i64 {
-    let (id,): (i64,) = sqlx::query_as(
-        "INSERT INTO accounts (username, password_hash, nickname) VALUES ($1, 'x', $1) RETURNING id",
-    )
-    .bind(username)
-    .fetch_one(db)
-    .await
-    .unwrap();
+async fn new_player(db: &PgPool, phone: &str) -> i64 {
+    let (id,): (i64,) =
+        sqlx::query_as("INSERT INTO accounts (phone, nickname) VALUES ($1, 'x') RETURNING id")
+            .bind(phone)
+            .fetch_one(db)
+            .await
+            .unwrap();
     sqlx::query(
         "INSERT INTO players (account_id, coins, flower_coins, water, water_at, level, xp)
          VALUES ($1, 0, 0, 120, now(), 1, 0)",
@@ -36,19 +35,28 @@ async fn add_daisy(db: &PgPool) {
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
-async fn usernames_are_unique_ignoring_case(db: PgPool) {
-    new_player(&db, "Alice").await;
-    let dup = sqlx::query(
-        "INSERT INTO accounts (username, password_hash, nickname) VALUES ('alice', 'x', 'a')",
-    )
-    .execute(&db)
-    .await;
+async fn phone_numbers_are_unique(db: PgPool) {
+    new_player(&db, "+85291234567").await;
+    let dup = sqlx::query("INSERT INTO accounts (phone, nickname) VALUES ('+85291234567', 'a')")
+        .execute(&db)
+        .await;
     assert!(dup.is_err());
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
+async fn phone_numbers_must_be_e164(db: PgPool) {
+    for bad in ["85291234567", "+852 9123 4567", "+0123456789", "+1234"] {
+        let res = sqlx::query("INSERT INTO accounts (phone, nickname) VALUES ($1, 'a')")
+            .bind(bad)
+            .execute(&db)
+            .await;
+        assert!(res.is_err(), "{bad} should be rejected");
+    }
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
 async fn one_session_per_account(db: PgPool) {
-    let id = new_player(&db, "bob").await;
+    let id = new_player(&db, "+85291234501").await;
     let insert = "INSERT INTO sessions (token_hash, account_id, expires_at) VALUES ($1, $2, now() + interval '30 days')";
     sqlx::query(insert)
         .bind(vec![1u8])
@@ -69,7 +77,7 @@ async fn one_session_per_account(db: PgPool) {
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
 async fn plot_stage_must_match_its_fields(db: PgPool) {
-    let id = new_player(&db, "carol").await;
+    let id = new_player(&db, "+85291234502").await;
     add_daisy(&db).await;
 
     // 空地
@@ -103,7 +111,7 @@ async fn plot_stage_must_match_its_fields(db: PgPool) {
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
 async fn flowers_in_use_cannot_be_deleted(db: PgPool) {
-    let id = new_player(&db, "dave").await;
+    let id = new_player(&db, "+85291234503").await;
     add_daisy(&db).await;
     sqlx::query(
         "INSERT INTO player_flowers (account_id, flower_id, stock) VALUES ($1, 'daisy', 5)",
@@ -120,7 +128,7 @@ async fn flowers_in_use_cannot_be_deleted(db: PgPool) {
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
 async fn order_slot_is_either_an_order_or_cooling_down(db: PgPool) {
-    let id = new_player(&db, "erin").await;
+    let id = new_player(&db, "+85291234504").await;
     sqlx::query(
         r#"INSERT INTO orders (account_id, slot, items, reward_coins, reward_flower_coins, reward_xp, created_at)
            VALUES ($1, 0, '[{"flower_id":"daisy","qty":3}]', 10, 1, 2, now())"#,

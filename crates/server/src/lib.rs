@@ -4,6 +4,7 @@
 //! 以及花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它）。
 
 pub mod config_store;
+pub mod phone;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::Serialize;
