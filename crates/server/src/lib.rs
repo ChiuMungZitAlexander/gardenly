@@ -1,6 +1,9 @@
 //! 梦幻花园游戏服务端：HTTP + WebSocket，数据在 PostgreSQL。
 //!
-//! 第 1 步只有骨架：读配置、连数据库、跑迁移、`GET /healthz`。
+//! 现在有：读环境配置、连数据库、跑迁移、`GET /healthz`，
+//! 以及花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它）。
+
+pub mod config_store;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use serde::Serialize;
