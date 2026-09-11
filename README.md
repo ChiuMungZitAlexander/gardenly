@@ -13,7 +13,6 @@
 | `migrations/` | 数据库表结构 |
 | `content/flowers/*.yaml` | 每朵花一个文件 |
 | `content/rules.yaml` | 全局数值、每级经验、地价 |
-| `src/`、`index.html`、`package.json` | 旧的 TypeScript 网页原型，规则移植完成后删除 |
 
 ## 本地开发
 
@@ -51,14 +50,3 @@ cargo run -p garden-admin -- import             # 写入数据库，配置版本
 ## 数据库
 
 表结构在 `migrations/0001_init.sql`，服务端启动时自动执行。正式环境第一次部署之前直接改这个文件；部署之后只追加新的迁移文件。
-
-## 旧的网页原型
-
-花的 yaml 已经换成新格式，原型读不了了，之后删除。
-
-```bash
-bun install
-bun run dev      # http://localhost:5180
-bun run test
-bun run sim      # 两种玩家玩 30 天的数值模拟
-```
