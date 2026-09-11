@@ -1,8 +1,6 @@
 -- 梦幻花园第一版数据库结构。
 -- 正式环境第一次部署之前直接改这个文件；部署之后只追加新的迁移文件。
 
-CREATE EXTENSION IF NOT EXISTS citext;
-
 -- ============================================================
 -- 配置：只由 garden-admin 写入
 -- ============================================================
@@ -65,15 +63,38 @@ INSERT INTO server_meta DEFAULT VALUES;
 -- 账号
 -- ============================================================
 
+-- 用手机号加短信验证码登录，没有密码；第一次登录成功时自动建号。
 CREATE TABLE accounts (
     id            BIGSERIAL PRIMARY KEY,
-    username      CITEXT NOT NULL UNIQUE CHECK (username ~ '^[A-Za-z0-9_]{3,20}$'),
-    password_hash TEXT NOT NULL,                               -- argon2
+    phone         TEXT NOT NULL UNIQUE CHECK (phone ~ '^\+[1-9][0-9]{5,14}$'),  -- E.164，比如 +85291234567
     nickname      TEXT NOT NULL CHECK (char_length(nickname) BETWEEN 1 AND 20),
     avatar        TEXT,
+    -- 测试账号的固定验证码：不发短信，输这个码就能登录。普通账号为空。
+    test_code     TEXT CHECK (test_code ~ '^[0-9]{6}$'),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_login_at TIMESTAMPTZ
 );
+
+-- 短信验证码，每个手机号最多一行：重发会替换旧的码，登录成功就删掉。
+-- 码只有 6 位，存哈希挡不住暴力试，所以直接存；靠 5 分钟过期和输错次数上限保护。
+CREATE TABLE sms_codes (
+    phone      TEXT PRIMARY KEY,
+    code       TEXT NOT NULL CHECK (code ~ '^[0-9]{6}$'),
+    sent_at    TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts   INT NOT NULL DEFAULT 0 CHECK (attempts >= 0)   -- 已经输错几次
+);
+
+-- 真正发出去的每条短信一行（测试账号不发，不记）。用来算发送限额，也方便对短信费。
+CREATE TABLE sms_log (
+    id      BIGSERIAL PRIMARY KEY,
+    phone   TEXT NOT NULL,
+    ip      INET,
+    sent_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX sms_log_phone_idx ON sms_log (phone, sent_at);
+CREATE INDEX sms_log_ip_idx ON sms_log (ip, sent_at);
+CREATE INDEX sms_log_sent_at_idx ON sms_log (sent_at);
 
 -- 登录令牌只存哈希。每个账号最多一行：新登录会替换掉旧令牌，同一时间只能一处登录。
 CREATE TABLE sessions (
