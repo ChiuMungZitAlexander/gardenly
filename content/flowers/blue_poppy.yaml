@@ -1,13 +1,14 @@
 id: blue_poppy
 name: 蓝罂粟
 description: 少见的天蓝色，种出来的人都会忍不住炫耀。
-rarity: epic
+grade: jia                          # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 16
-unlock_cost: 30000
-grow_seconds: 3600
-seed_cost: 200
-sell_price: 890
-xp: 65
+unlock_cost: 30000                  # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 3600                  # 浇水后多久成熟（秒）
+harvest_qty: 1                      # 每次收获几朵，进仓库
+harvest_coins: 178                  # 每次收获给的金币
+order_price: 890                    # 订单里每朵值多少金币
+xp: 65                              # 每次收获给的经验
 asset: flowers/blue_poppy.png
 available_from: 2026-12-01T00:00:00+08:00
 

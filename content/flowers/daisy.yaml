@@ -1,13 +1,14 @@
 id: daisy
 name: 雏菊
 description: 最容易养活的小花，种下去眨眼就开。
-rarity: common
+grade: ding                        # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 1
-unlock_cost: 0
-grow_seconds: 10
-seed_cost: 2
-sell_price: 3
-xp: 1
+unlock_cost: 0                     # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 10                   # 浇水后多久成熟（秒）
+harvest_qty: 1                     # 每次收获几朵，进仓库
+harvest_coins: 1                   # 每次收获给的金币
+order_price: 3                     # 订单里每朵值多少金币
+xp: 1                              # 每次收获给的经验
 asset: flowers/daisy.png
 available_from: 2026-12-01T00:00:00+08:00
 

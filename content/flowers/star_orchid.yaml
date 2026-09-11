@@ -1,13 +1,14 @@
 id: star_orchid
 name: 星辰兰
 description: 传说只在夜空最亮的那天发芽，花瓣上有细碎的光点。
-rarity: legendary
+grade: jia                           # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 20
-unlock_cost: 120000
-grow_seconds: 4800
-seed_cost: 300
-sell_price: 1300
-xp: 90
+unlock_cost: 120000                  # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 4800                   # 浇水后多久成熟（秒）
+harvest_qty: 1                       # 每次收获几朵，进仓库
+harvest_coins: 260                   # 每次收获给的金币
+order_price: 1300                    # 订单里每朵值多少金币
+xp: 90                               # 每次收获给的经验
 asset: flowers/star_orchid.png
 available_from: 2026-12-21T00:00:00+08:00
 

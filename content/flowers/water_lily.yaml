@@ -1,13 +1,14 @@
 id: water_lily
 name: 睡莲
 description: 只在平静的水面上慢慢舒展开。
-rarity: epic
+grade: jia                          # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
 unlock_level: 14
-unlock_cost: 15000
-grow_seconds: 3000
-seed_cost: 160
-sell_price: 710
-xp: 55
+unlock_cost: 15000                  # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 3000                  # 浇水后多久成熟（秒）
+harvest_qty: 1                      # 每次收获几朵，进仓库
+harvest_coins: 142                  # 每次收获给的金币
+order_price: 710                    # 订单里每朵值多少金币
+xp: 55                              # 每次收获给的经验
 asset: flowers/water_lily.png
 available_from: 2026-12-01T00:00:00+08:00
 
