@@ -122,3 +122,73 @@ async fn import_writes_the_real_content(db: PgPool) {
     assert_eq!(stored.version, 1);
     assert_eq!(stored.config.flowers().len(), flowers);
 }
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn test_account_creates_then_updates(db: PgPool) {
+    let url = url_of(&db);
+    let args = [
+        "test-account",
+        "--phone",
+        "+1 555 010 0100",
+        "--code",
+        "246810",
+    ];
+    let o = garden_admin(&args, Some(&url));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.starts_with("测试账号 +15550100100（花友"), "{out}");
+    assert!(out.ends_with("）建好了，验证码固定是 246810。\n"), "{out}");
+
+    let o = garden_admin(
+        &[
+            "test-account",
+            "--phone",
+            "+15550100100",
+            "--code",
+            "135790",
+            "--nickname",
+            "测试一号",
+        ],
+        Some(&url),
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "测试账号 +15550100100（测试一号）已更新，验证码固定是 135790。\n"
+    );
+
+    let rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT phone, nickname, test_code FROM accounts")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            "+15550100100".to_owned(),
+            "测试一号".to_owned(),
+            Some("135790".to_owned())
+        )]
+    );
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn test_account_rejects_bad_input(db: PgPool) {
+    let url = url_of(&db);
+    for (args, message) in [
+        (
+            ["--phone", "5550100100", "--code", "246810"],
+            "手机号格式不对",
+        ),
+        (
+            ["--phone", "+15550100100", "--code", "2468"],
+            "验证码要是 6 位数字",
+        ),
+    ] {
+        let mut all = vec!["test-account"];
+        all.extend(args);
+        let o = garden_admin(&all, Some(&url));
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains(message), "{}", stderr(&o));
+    }
+}

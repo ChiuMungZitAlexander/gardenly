@@ -127,6 +127,8 @@ impl fmt::Display for AuthError {
     }
 }
 
+impl std::error::Error for AuthError {}
+
 impl From<PhoneError> for AuthError {
     fn from(e: PhoneError) -> Self {
         Self::Phone(e)
@@ -396,6 +398,59 @@ pub async fn logout(db: &PgPool, token: &str) -> Result<(), AuthError> {
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// 建一个测试账号，或者把已有账号改成测试账号：不发短信，用固定的 `code` 登录。
+/// 给自己手测、给机器人和应用商店审核用。号码只检查格式，可以用虚构号码。
+///
+/// `nickname` 为空时，新账号随机起名，已有账号不改名。返回账号和是不是新建的。
+pub async fn set_test_account(
+    db: &PgPool,
+    now: Millis,
+    phone_input: &str,
+    code: &str,
+    nickname: Option<&str>,
+) -> anyhow::Result<(Account, bool)> {
+    let phone = phone::normalize(phone_input).map_err(|e| anyhow::anyhow!("{e}"))?;
+    anyhow::ensure!(
+        code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()),
+        "验证码要是 6 位数字"
+    );
+    if let Some(name) = nickname {
+        anyhow::ensure!(
+            (1..=20).contains(&name.chars().count()),
+            "昵称要 1 到 20 个字"
+        );
+    }
+    let mut tx = db.begin().await?;
+    let (id, phone, nickname, avatar, created): (i64, String, String, Option<String>, bool) =
+        sqlx::query_as(
+            "INSERT INTO accounts (phone, nickname, test_code, created_at)
+             VALUES ($1, COALESCE($2, $3), $4, $5)
+             ON CONFLICT (phone) DO UPDATE
+             SET test_code = EXCLUDED.test_code, nickname = COALESCE($2, accounts.nickname)
+             RETURNING id, phone, nickname, avatar, (xmax = 0)",
+        )
+        .bind(&phone)
+        .bind(nickname)
+        .bind(random_nickname()?)
+        .bind(code)
+        .bind(to_time(now)?)
+        .fetch_one(&mut *tx)
+        .await?;
+    // 之前发过的随机码作废，之后只认固定码
+    sqlx::query("DELETE FROM sms_codes WHERE phone = $1")
+        .bind(&phone)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let account = Account {
+        id,
+        phone,
+        nickname,
+        avatar,
+    };
+    Ok((account, created))
 }
 
 /// 32 字节随机数，URL 安全的 base64，43 个字符

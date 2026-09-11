@@ -14,7 +14,7 @@ use engine::Millis;
 use http_body_util::BodyExt;
 use serde_json::Value;
 use server::auth::AuthSettings;
-use server::clock::ManualClock;
+use server::clock::{Clock, ManualClock};
 use server::sms::{SendFuture, SmsSender};
 use server::{AppState, app};
 use sqlx::PgPool;
@@ -180,12 +180,9 @@ impl Server {
         self.request("GET", "/api/me", None, IP, Some(token)).await
     }
 
-    /// 加一个测试账号
+    /// 加一个测试账号，昵称是「测试」
     pub async fn add_test_account(&self, phone: &str, code: &str) {
-        sqlx::query("INSERT INTO accounts (phone, nickname, test_code) VALUES ($1, '测试', $2)")
-            .bind(phone)
-            .bind(code)
-            .execute(&self.db)
+        server::auth::set_test_account(&self.db, self.clock.now(), phone, code, Some("测试"))
             .await
             .unwrap();
     }

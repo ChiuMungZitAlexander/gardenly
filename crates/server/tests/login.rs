@@ -152,6 +152,31 @@ async fn test_accounts_log_in_with_their_fixed_code(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
+async fn making_a_test_account_voids_codes_already_sent(db: PgPool) {
+    let s = Server::new(db);
+    let first = s.log_in(PHONE).await;
+    s.advance(MINUTE);
+    s.send_code(PHONE).await;
+    let sent = s.sms.last_code(PHONE).unwrap();
+
+    s.add_test_account(PHONE, "246810").await;
+    if sent != "246810" {
+        assert_error(
+            &s.login(PHONE, &sent).await,
+            StatusCode::BAD_REQUEST,
+            "code_expired",
+        );
+    }
+    s.advance(MINUTE);
+    s.send_code(PHONE).await;
+    let (status, login) = s.login(PHONE, "246810").await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    assert_eq!(login["account"]["id"], first["account"]["id"]);
+    assert_eq!(login["account"]["nickname"], "测试");
+    assert_eq!(s.sms.count(), 2);
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
 async fn tokens_last_30_days(db: PgPool) {
     let s = Server::new(db);
     let login = s.log_in(PHONE).await;
