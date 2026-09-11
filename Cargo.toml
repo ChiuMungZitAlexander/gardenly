@@ -24,6 +24,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
     "macros",
     "migrate",
     "json",
+    "time",
 ] }
 time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
