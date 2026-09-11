@@ -5,6 +5,8 @@
 //! garden-admin import --dry-run         校验并和数据库对比，不写
 //! garden-admin import                   写入数据库，配置版本加一
 //! garden-admin import --allow-change    改已有的花时要加这个
+//! garden-admin test-account --phone "+1 555 010 0100" --code 246810 [--nickname 测试一号]
+//!                                       建测试账号：不发短信，用固定验证码登录
 //! ```
 //!
 //! 数据库地址读环境变量 `DATABASE_URL`（也可以写在 `.env` 里）。
@@ -14,7 +16,10 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use server::auth;
+use server::clock::{Clock, SystemClock};
 use server::config_store::{self, ImportOptions, ImportPlan, ImportResult};
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 #[derive(Debug, Parser)]
@@ -43,6 +48,18 @@ enum Command {
         /// 允许改已有的花
         #[arg(long)]
         allow_change: bool,
+    },
+    /// 建测试账号，或者把已有账号改成测试账号：不发短信，用固定验证码登录
+    TestAccount {
+        /// 手机号，带国家码，可以是虚构号码，比如 "+1 555 010 0100"
+        #[arg(long)]
+        phone: String,
+        /// 固定的 6 位验证码
+        #[arg(long)]
+        code: String,
+        /// 昵称；不填时新账号随机起名，已有账号不改
+        #[arg(long)]
+        nickname: Option<String>,
     },
 }
 
@@ -80,18 +97,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let Some(config) = load_content(&content) else {
                 return Ok(ExitCode::FAILURE);
             };
-            let url = std::env::var("DATABASE_URL")
-                .context("DATABASE_URL is not set (see .env.example)")?;
-            let db = PgPoolOptions::new()
-                .max_connections(2)
-                .connect(&url)
-                .await
-                .context("connecting to the database")?;
-            server::MIGRATOR
-                .run(&db)
-                .await
-                .context("running migrations")?;
-
+            let db = connect().await?;
             let options = ImportOptions {
                 dry_run,
                 allow_change,
@@ -104,7 +110,40 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             println!("{message}");
             Ok(code)
         }
+        Command::TestAccount {
+            phone,
+            code,
+            nickname,
+        } => {
+            let db = connect().await?;
+            let now = SystemClock.now();
+            let (account, created) =
+                auth::set_test_account(&db, now, &phone, &code, nickname.as_deref()).await?;
+            println!(
+                "测试账号 {}（{}）{}，验证码固定是 {code}。",
+                account.phone,
+                account.nickname,
+                if created { "建好了" } else { "已更新" }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
     }
+}
+
+/// 连 `DATABASE_URL` 的库，并跑完迁移
+async fn connect() -> Result<PgPool> {
+    let url =
+        std::env::var("DATABASE_URL").context("DATABASE_URL is not set (see .env.example)")?;
+    let db = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .context("connecting to the database")?;
+    server::MIGRATOR
+        .run(&db)
+        .await
+        .context("running migrations")?;
+    Ok(db)
 }
 
 /// 读并校验 content 目录；有问题就打印出来，返回 None
