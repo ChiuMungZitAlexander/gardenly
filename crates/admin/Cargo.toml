@@ -1,0 +1,22 @@
+[package]
+name = "garden-admin"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+content.workspace = true
+dotenvy.workspace = true
+engine.workspace = true
+server.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+sqlx.workspace = true
+
+[lints]
+workspace = true
