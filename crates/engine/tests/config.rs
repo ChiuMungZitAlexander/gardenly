@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use engine::{Config, ConfigError, Flower, Rules};
+use engine::{Config, ConfigError, Flower, Grade, Rules};
 
 fn problems(rules: Rules, flowers: Vec<Flower>) -> Vec<String> {
     problems_with(rules, flowers, level_xp(), plot_costs())
@@ -76,6 +76,17 @@ mod catalog {
         assert_eq!(c.xp_to_next(0), None);
         assert_eq!(c.plot_cost(3), Some(300));
         assert_eq!(c.plot_cost(2), None);
+        assert_eq!(c.level_xp(), level_xp());
+        assert_eq!(*c.plot_costs(), plot_costs());
+    }
+
+    #[test]
+    fn grades_are_written_as_in_the_database() {
+        for g in Grade::ALL {
+            assert_eq!(g.as_str().parse::<Grade>(), Ok(g));
+            assert_eq!(serde_json::to_value(g).unwrap(), g.as_str());
+        }
+        assert!("mythic".parse::<Grade>().is_err());
     }
 
     #[test]
