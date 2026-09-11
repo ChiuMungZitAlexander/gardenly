@@ -26,7 +26,9 @@ pub enum Grade {
 }
 
 impl Grade {
-    /// 和数据库里存的一样
+    pub const ALL: [Grade; 5] = [Grade::Ding, Grade::Bing, Grade::Yi, Grade::Jia, Grade::Te];
+
+    /// 和数据库、yaml 里写的一样
     pub fn as_str(self) -> &'static str {
         match self {
             Grade::Ding => "ding",
@@ -35,6 +37,17 @@ impl Grade {
             Grade::Jia => "jia",
             Grade::Te => "te",
         }
+    }
+}
+
+impl std::str::FromStr for Grade {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Grade::ALL
+            .into_iter()
+            .find(|g| g.as_str() == s)
+            .ok_or_else(|| format!("unknown grade {s:?}"))
     }
 }
 
@@ -405,6 +418,16 @@ impl Config {
     /// 第 n 块地（从 1 数）的价格；开局送的或超过上限的地为 None
     pub fn plot_cost(&self, plot_number: usize) -> Option<i64> {
         self.plot_costs.get(&plot_number).copied()
+    }
+
+    /// 第 i 项是从 i+1 级升到 i+2 级要多少经验
+    pub fn level_xp(&self) -> &[i64] {
+        &self.level_xp
+    }
+
+    /// 要买的每块地（从 1 数）的价格
+    pub fn plot_costs(&self) -> &BTreeMap<usize, i64> {
+        &self.plot_costs
     }
 }
 
