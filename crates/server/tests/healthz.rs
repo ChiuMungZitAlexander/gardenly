@@ -7,7 +7,7 @@ use tower::ServiceExt;
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
 async fn healthz_reports_versions(db: PgPool) {
-    let res = app(AppState { db })
+    let res = app(AppState::new(db))
         .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -23,7 +23,7 @@ async fn healthz_reports_versions(db: PgPool) {
 #[sqlx::test(migrator = "server::MIGRATOR")]
 async fn healthz_is_unavailable_without_database(db: PgPool) {
     db.close().await;
-    let res = app(AppState { db })
+    let res = app(AppState::new(db))
         .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
         .await
         .unwrap();
