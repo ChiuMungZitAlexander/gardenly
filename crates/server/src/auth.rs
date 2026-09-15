@@ -391,13 +391,14 @@ pub async fn authenticate(db: &PgPool, now: Millis, token: &str) -> Result<Accou
     .ok_or(AuthError::Unauthorized)
 }
 
-/// 退出登录：令牌作废。令牌本来就无效也算成功。
-pub async fn logout(db: &PgPool, token: &str) -> Result<(), AuthError> {
-    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(token_hash(token))
-        .execute(db)
-        .await?;
-    Ok(())
+/// 退出登录：令牌作废，返回它属于哪个账号。令牌本来就无效也算成功（返回 None）。
+pub async fn logout(db: &PgPool, token: &str) -> Result<Option<i64>, AuthError> {
+    Ok(
+        sqlx::query_scalar("DELETE FROM sessions WHERE token_hash = $1 RETURNING account_id")
+            .bind(token_hash(token))
+            .fetch_optional(db)
+            .await?,
+    )
 }
 
 /// 建一个测试账号，或者把已有账号改成测试账号：不发短信，用固定的 `code` 登录。

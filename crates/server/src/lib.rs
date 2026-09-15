@@ -3,16 +3,20 @@
 //! 现在有：读环境配置、连数据库、跑迁移、`GET /healthz`，
 //! 花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它），
 //! 手机号加短信验证码登录（[`auth`]，接口在 [`api`]），
-//! 以及正在用的配置和它的热更新（[`live`]）。
+//! 正在用的配置和它的热更新（[`live`]），
+//! 以及玩家连上来玩的 WebSocket 会话（[`ws`]，每个操作见 [`game`]）。
 
 pub mod api;
 pub mod auth;
 pub mod clock;
 pub mod config_store;
+pub mod game;
 pub mod live;
 pub mod phone;
 pub mod player_store;
+pub mod sessions;
 pub mod sms;
+pub mod ws;
 
 use std::sync::Arc;
 
@@ -25,6 +29,7 @@ use sqlx::PgPool;
 use crate::auth::AuthSettings;
 use crate::clock::{Clock, SystemClock};
 use crate::live::Live;
+use crate::sessions::Sessions;
 use crate::sms::{ConsoleSms, SmsSender};
 
 /// 数据库迁移，文件在仓库根目录的 `migrations/`。
@@ -81,6 +86,8 @@ pub struct AppState {
     pub client_ip: ClientIpSource,
     /// 正在用的配置和最低客户端版本
     pub live: Live,
+    /// 在线的连接，每个账号最多一个
+    pub sessions: Sessions,
 }
 
 impl AppState {
@@ -88,6 +95,7 @@ impl AppState {
     pub fn new(db: PgPool) -> Self {
         Self {
             live: Live::default(),
+            sessions: Sessions::default(),
             db,
             clock: Arc::new(SystemClock),
             sms: Arc::new(ConsoleSms),
@@ -101,6 +109,7 @@ pub fn app(state: AppState) -> Router {
     let client_ip = state.client_ip.clone();
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/ws", get(ws::handler))
         .merge(api::routes())
         .layer(client_ip.into_extension())
         .with_state(state)

@@ -240,3 +240,125 @@ pub fn assert_error(res: &(StatusCode, Value), status: StatusCode, code: &str) {
     assert_eq!(res.1["code"], code, "{}", res.1);
     assert!(res.1["msg"].as_str().is_some_and(|m| !m.is_empty()));
 }
+
+/// 在本机端口上真的跑起来，给 WebSocket 测试用；返回地址
+impl Server {
+    pub async fn serve(&self) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = self.app.clone();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        addr
+    }
+
+    /// 登录拿到令牌
+    pub async fn token(&self, phone: &str) -> String {
+        self.log_in(phone).await["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+/// 测试用的游戏客户端
+pub struct Client {
+    ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    next_id: u64,
+    /// 等回复时顺便收到的推送
+    pub pushes: Vec<Value>,
+}
+
+/// 连接被关掉了：关闭码和原因
+#[derive(Debug, PartialEq, Eq)]
+pub struct Closed(pub u16, pub String);
+
+impl Client {
+    pub async fn connect(addr: std::net::SocketAddr, token: &str, version: &str) -> Self {
+        let url = format!("ws://{addr}/ws?token={token}&client_version={version}");
+        let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        Self {
+            ws,
+            next_id: 1,
+            pushes: Vec::new(),
+        }
+    }
+
+    /// 下一条 JSON 消息；连接关了就是 Err(关闭码)
+    pub async fn recv(&mut self) -> Result<Value, Closed> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(5), self.ws.next())
+                .await
+                .expect("no message within 5 seconds");
+            match next {
+                Some(Ok(Message::Text(text))) => return Ok(serde_json::from_str(&text).unwrap()),
+                Some(Ok(Message::Close(frame))) => {
+                    let (code, reason) = frame
+                        .map(|f| (u16::from(f.code), f.reason.to_string()))
+                        .unwrap_or_default();
+                    return Err(Closed(code, reason));
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => panic!("websocket error: {e}"),
+                None => return Err(Closed(0, String::new())),
+            }
+        }
+    }
+
+    pub async fn send_raw(&mut self, text: &str) {
+        use futures_util::SinkExt;
+        self.ws
+            .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+            .await
+            .unwrap();
+    }
+
+    /// 发一个操作（自动加 id），等到它的回复；中间收到的推送存进 pushes
+    pub async fn call(&mut self, mut op: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        op["id"] = id.into();
+        self.send_raw(&op.to_string()).await;
+        loop {
+            let msg = self.recv().await.expect("connection closed");
+            if msg["re"] == id {
+                return msg;
+            }
+            self.pushes.push(msg);
+        }
+    }
+
+    /// 发一个操作，断言成功，返回回复
+    pub async fn ok(&mut self, op: Value) -> Value {
+        let reply = self.call(op.clone()).await;
+        assert_eq!(reply["ok"], true, "{op} failed: {reply}");
+        reply
+    }
+
+    /// 等下一条名字是 `name` 的推送（先看已经收到的）
+    pub async fn push(&mut self, name: &str) -> Value {
+        if let Some(i) = self.pushes.iter().position(|p| p["push"] == name) {
+            return self.pushes.remove(i);
+        }
+        loop {
+            let msg = self.recv().await.expect("connection closed");
+            if msg["push"] == name {
+                return msg;
+            }
+            self.pushes.push(msg);
+        }
+    }
+
+    /// 等连接被关掉，返回关闭码；之前的消息存进 pushes
+    pub async fn closed(&mut self) -> Closed {
+        loop {
+            match self.recv().await {
+                Ok(msg) => self.pushes.push(msg),
+                Err(closed) => return closed,
+            }
+        }
+    }
+}

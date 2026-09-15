@@ -27,6 +27,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::auth::{self, Account, AuthError, CodeSent, LoggedIn};
 use crate::phone::PhoneError;
+use crate::sessions::Kick;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -125,6 +126,10 @@ async fn login(
         &req.code,
     )
     .await?;
+    // 旧令牌已经失效，用它连着的游戏会话也踢掉
+    state
+        .sessions
+        .kick(logged_in.account.id, Kick::LoggedInElsewhere);
     Ok(Json(logged_in))
 }
 
@@ -143,7 +148,9 @@ async fn logout(
     State(state): State<AppState>,
     Bearer(token): Bearer,
 ) -> Result<StatusCode, ApiError> {
-    auth::logout(&state.db, &token).await?;
+    if let Some(account_id) = auth::logout(&state.db, &token).await? {
+        state.sessions.kick(account_id, Kick::LoggedOut);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -28,7 +28,7 @@ pub struct BuffTotals {
 }
 
 /// 收获一次得到的东西
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Yield {
     /// 进仓库几朵
     pub qty: i64,
