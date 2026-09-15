@@ -2,12 +2,14 @@
 //!
 //! 现在有：读环境配置、连数据库、跑迁移、`GET /healthz`，
 //! 花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它），
-//! 以及手机号加短信验证码登录（[`auth`]，接口在 [`api`]）。
+//! 手机号加短信验证码登录（[`auth`]，接口在 [`api`]），
+//! 以及正在用的配置和它的热更新（[`live`]）。
 
 pub mod api;
 pub mod auth;
 pub mod clock;
 pub mod config_store;
+pub mod live;
 pub mod phone;
 pub mod player_store;
 pub mod sms;
@@ -22,6 +24,7 @@ use sqlx::PgPool;
 
 use crate::auth::AuthSettings;
 use crate::clock::{Clock, SystemClock};
+use crate::live::Live;
 use crate::sms::{ConsoleSms, SmsSender};
 
 /// 数据库迁移，文件在仓库根目录的 `migrations/`。
@@ -76,12 +79,15 @@ pub struct AppState {
     pub sms: Arc<dyn SmsSender>,
     pub auth: Arc<AuthSettings>,
     pub client_ip: ClientIpSource,
+    /// 正在用的配置和最低客户端版本
+    pub live: Live,
 }
 
 impl AppState {
-    /// 系统时钟、模拟短信、默认设置、直连拿 IP
+    /// 系统时钟、模拟短信、默认设置、直连拿 IP；配置是空的，要先 `live.reload`
     pub fn new(db: PgPool) -> Self {
         Self {
+            live: Live::default(),
             db,
             clock: Arc::new(SystemClock),
             sms: Arc::new(ConsoleSms),

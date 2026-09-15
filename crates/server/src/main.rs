@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use server::auth::AuthSettings;
-use server::{AppState, Config, MIGRATOR, app, phone};
+use server::{AppState, Config, MIGRATOR, app, live, phone};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
@@ -31,8 +31,18 @@ async fn main() -> anyhow::Result<()> {
             ..AuthSettings::default()
         }),
         client_ip: config.client_ip.clone(),
-        ..AppState::new(db)
+        ..AppState::new(db.clone())
     };
+    state
+        .live
+        .reload(&db)
+        .await
+        .context("load the game config")?;
+    match state.live.get().config_version() {
+        Some(v) => tracing::info!(config_version = v, "配置已读取"),
+        None => tracing::warn!("库里还没有配置，玩家连不上；先运行 garden-admin import"),
+    }
+    live::spawn_listener(db, state.live.clone());
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port))
         .await

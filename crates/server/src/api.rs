@@ -6,18 +6,22 @@
 //! POST /api/login     {"phone": "+852 9123 4567", "code": "123456"} 登录，没有账号就注册
 //! GET  /api/me        Authorization: Bearer <token>                 我的账号
 //! POST /api/logout    Authorization: Bearer <token>                 退出登录
+//! GET  /api/config                                                  花、全局数值、每级经验、地价
 //! ```
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_client_ip::ClientIp;
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use engine::{Flower, Rules};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::AppState;
@@ -30,6 +34,46 @@ pub fn routes() -> Router<AppState> {
         .route("/api/login", post(login))
         .route("/api/me", get(me))
         .route("/api/logout", post(logout))
+        .route("/api/config", get(config))
+}
+
+#[derive(Serialize)]
+struct ConfigView<'a> {
+    /// 配置版本，导入一次加一
+    version: i64,
+    rules: &'a Rules,
+    /// 第 n 项是从 n+1 级升到 n+2 级要多少经验
+    level_xp: &'a [i64],
+    /// 第几块地（从 1 数）要多少金币；开局送的地不在这里
+    plot_costs: &'a BTreeMap<usize, i64>,
+    /// 全部的花，包括还没上线和已经下架的，客户端按时间自己判断
+    flowers: &'a [Flower],
+}
+
+/// `GET /api/config`：整套配置。带 ETag，配置没变时客户端可以用缓存（304）
+async fn config(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let snapshot = state.live.get();
+    let Some(stored) = &snapshot.config else {
+        let body = json!({ "code": "not_ready", "msg": "服务器还没准备好，请稍后再试" });
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+    };
+    let etag = format!("\"{}\"", stored.version);
+    let cached = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag));
+    if cached {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    let c = &stored.config;
+    let view = ConfigView {
+        version: stored.version,
+        rules: c.rules(),
+        level_xp: c.level_xp(),
+        plot_costs: c.plot_costs(),
+        flowers: c.flowers(),
+    };
+    ([(header::ETAG, etag)], Json(view)).into_response()
 }
 
 #[derive(Debug, Deserialize)]

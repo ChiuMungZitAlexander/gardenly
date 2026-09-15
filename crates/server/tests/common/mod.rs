@@ -15,6 +15,8 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use server::auth::AuthSettings;
 use server::clock::{Clock, ManualClock};
+use server::config_store::{self, ImportOptions};
+use server::live::Live;
 use server::sms::{SendFuture, SmsSender};
 use server::{AppState, app};
 use sqlx::PgPool;
@@ -84,6 +86,7 @@ pub struct Server {
     pub db: PgPool,
     pub sms: Arc<TestSms>,
     pub clock: Arc<ManualClock>,
+    pub live: Live,
     app: Router,
 }
 
@@ -95,7 +98,9 @@ impl Server {
     pub fn with(db: PgPool, settings: AuthSettings) -> Self {
         let sms = Arc::new(TestSms::default());
         let clock = Arc::new(ManualClock::new(NOW));
+        let live = Live::default();
         let state = AppState {
+            live: live.clone(),
             sms: sms.clone(),
             clock: clock.clone(),
             auth: Arc::new(settings),
@@ -106,6 +111,7 @@ impl Server {
             db,
             sms,
             clock,
+            live,
             app: app(state),
         }
     }
@@ -148,6 +154,29 @@ impl Server {
         (status, json)
     }
 
+    /// 发一个不带请求体的请求，带上额外的请求头；返回状态码和响应头
+    pub async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, axum::http::HeaderMap) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-real-ip", IP);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = self
+            .app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        (res.status(), res.headers().clone())
+    }
+
     /// 从默认 IP 发验证码
     pub async fn send_code(&self, phone: &str) -> (StatusCode, Value) {
         self.send_code_from(phone, IP).await
@@ -178,6 +207,22 @@ impl Server {
 
     pub async fn me(&self, token: &str) -> (StatusCode, Value) {
         self.request("GET", "/api/me", None, IP, Some(token)).await
+    }
+
+    /// 导入仓库里真正的花和数值，并让服务端读到
+    pub async fn import_content(&self) {
+        let config = content::load_dir(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let options = ImportOptions {
+            dry_run: false,
+            allow_change: false,
+        };
+        config_store::import(&self.db, &config, options)
+            .await
+            .unwrap();
+        self.live.reload(&self.db).await.unwrap();
     }
 
     /// 加一个测试账号，昵称是「测试」
