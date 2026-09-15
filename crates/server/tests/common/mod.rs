@@ -14,7 +14,7 @@ use engine::Millis;
 use http_body_util::BodyExt;
 use serde_json::Value;
 use server::auth::AuthSettings;
-use server::clock::{Clock, ManualClock};
+use server::clock::{Clock, ManualClock, ShiftedClock};
 use server::config_store::{self, ImportOptions};
 use server::live::Live;
 use server::sms::{SendFuture, SmsSender};
@@ -96,13 +96,28 @@ impl Server {
     }
 
     pub fn with(db: PgPool, settings: AuthSettings) -> Self {
+        Self::build(db, settings, false)
+    }
+
+    /// 打开开发工具：时钟是 ManualClock 外面再套一层可以快进的
+    pub fn with_dev_tools(db: PgPool) -> Self {
+        Self::build(db, AuthSettings::default(), true)
+    }
+
+    fn build(db: PgPool, settings: AuthSettings, dev_tools: bool) -> Self {
         let sms = Arc::new(TestSms::default());
         let clock = Arc::new(ManualClock::new(NOW));
         let live = Live::default();
+        let shifted = Arc::new(ShiftedClock::new(clock.clone(), 0));
         let state = AppState {
             live: live.clone(),
             sms: sms.clone(),
-            clock: clock.clone(),
+            clock: if dev_tools {
+                shifted.clone()
+            } else {
+                clock.clone()
+            },
+            dev_clock: dev_tools.then_some(shifted),
             auth: Arc::new(settings),
             client_ip: ClientIpSource::XRealIp,
             ..AppState::new(db.clone())

@@ -189,6 +189,67 @@ async fn new_orders_are_pushed(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
+async fn dev_tools_are_off_unless_turned_on(db: PgPool) {
+    let (_, _, mut c, _) = start(db).await;
+    let reply = c.call(json!({ "op": "dev_advance", "ms": 60_000 })).await;
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["code"], "dev_tools_off");
+    let reply = c.ok(json!({ "op": "sync" })).await;
+    assert_eq!(reply["server_now"], NOW);
+}
+
+/// 和 start 一样，只是打开了开发工具
+async fn start_with_dev_tools(db: PgPool) -> (Server, Client) {
+    let s = Server::with_dev_tools(db);
+    s.import_content().await;
+    let addr = s.serve().await;
+    let token = s.token(PHONE).await;
+    let mut c = Client::connect(addr, &token, VERSION).await;
+    c.push("hello").await;
+    (s, c)
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn dev_tools_move_time_forward(db: PgPool) {
+    let (s, mut c) = start_with_dev_tools(db).await;
+    let r = rules(&s);
+
+    let ready_at = plant_and_water(&mut c, 0).await;
+    c.ok(json!({ "op": "order_reject", "slot": 0 })).await;
+    let jump = (ready_at - NOW).max(r.order_cooldown_seconds * 1000);
+    let reply = c.ok(json!({ "op": "dev_advance", "ms": jump })).await;
+    assert_eq!(reply["result"], json!({ "clock_offset_ms": jump }));
+    assert_eq!(reply["server_now"], NOW + jump);
+    assert_eq!(reply["state"]["orders"][0]["state"], "open");
+    c.ok(json!({ "op": "harvest", "plot": 0 })).await;
+
+    // 快进的总量存在库里，重启后接着用
+    let reply = c.ok(json!({ "op": "dev_advance", "ms": 1_000 })).await;
+    assert_eq!(reply["result"]["clock_offset_ms"], jump + 1_000);
+    assert_eq!(
+        server::dev::clock_offset(&s.db).await.unwrap(),
+        jump + 1_000
+    );
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn dev_advance_needs_a_sensible_amount(db: PgPool) {
+    let (s, mut c) = start_with_dev_tools(db).await;
+    for ms in [
+        json!(0),
+        json!(-5),
+        json!(server::dev::MAX_ADVANCE_MS + 1),
+        json!("1h"),
+    ] {
+        let reply = c.call(json!({ "op": "dev_advance", "ms": ms })).await;
+        assert_eq!(reply["code"], "bad_request", "{ms}");
+    }
+    let reply = c.call(json!({ "op": "dev_teleport" })).await;
+    assert_eq!(reply["code"], "bad_request");
+    assert_eq!(server::dev::clock_offset(&s.db).await.unwrap(), 0);
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
 async fn game_rule_errors_come_back_with_the_state(db: PgPool) {
     let (_, _, mut c, _) = start(db).await;
     let reply = c.call(json!({ "op": "water", "plot": 99 })).await;

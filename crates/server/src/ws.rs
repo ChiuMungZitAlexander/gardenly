@@ -17,6 +17,8 @@
 //! 花熟了推 `plot_ready`（存档没变，所以不带状态），订单位冷却完补上新订单推 `order_arrived`。
 //! 同一件事只推一次；客户端收到状态时已经过了的时间点不再推。
 //!
+//! 设了 `DEV_TOOLS=true` 时还能发 `{"op": "dev_advance", "ms": 3600000}` 让服务端时间快进，见 [`crate::dev`]。
+//!
 //! 服务端关连接之前会先推一条说明（`kicked` 或 `update_required`），再用下面的关闭码关掉：
 //! 4400 请求不对、4401 令牌无效、4408 太久没动静、4409 在别处登录或已退出、
 //! 4426 客户端要更新、4503 服务器还没准备好。
@@ -34,6 +36,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::auth::{self, Account, AuthError};
 use crate::config_store::StoredConfig;
+use crate::dev::{self, DevOp};
 use crate::game::{self, Op, Outcome, StateView};
 use crate::live::ClientVersion;
 use crate::sessions::Kick;
@@ -217,6 +220,12 @@ impl Session<'_> {
             let reply = json!({ "re": id, "ok": false, "code": "rate_limited", "msg": "操作太快了，请慢一点" });
             return self.send(reply).await;
         }
+        if request["op"]
+            .as_str()
+            .is_some_and(|op| op.starts_with("dev_"))
+        {
+            return self.handle_dev(id, request).await;
+        }
         let op = match serde_json::from_value::<Op>(request) {
             Ok(op) if id.is_u64() => op,
             Ok(_) => return self.bad_request(id, "缺少 id，或者 id 不是非负整数").await,
@@ -224,16 +233,44 @@ impl Session<'_> {
         };
         let (now, outcome) = match self.act(&op).await {
             Ok(done) => done,
-            Err(err) => {
-                tracing::error!(
-                    account = self.account.id,
-                    op = op.name(),
-                    "操作失败：{err:#}"
-                );
-                let reply = json!({ "re": id, "ok": false, "code": "internal", "msg": "服务器出错了，请稍后再试" });
-                return self.send(reply).await;
-            }
+            Err(err) => return self.internal(id, op.name(), err).await,
         };
+        self.reply(id, now, outcome).await
+    }
+
+    /// 开发工具的操作；没打开时拒绝
+    async fn handle_dev(&mut self, id: Value, request: Value) -> anyhow::Result<()> {
+        let op = match serde_json::from_value::<DevOp>(request) {
+            Ok(op) if id.is_u64() => op,
+            Ok(_) => return self.bad_request(id, "缺少 id，或者 id 不是非负整数").await,
+            Err(e) => return self.bad_request(id, &e.to_string()).await,
+        };
+        let Some(clock) = self.state.dev_clock.clone() else {
+            let reply = json!({
+                "re": id, "ok": false, "code": "dev_tools_off", "msg": "服务端没有打开开发工具（DEV_TOOLS）",
+            });
+            return self.send(reply).await;
+        };
+        let DevOp::DevAdvance { ms } = op;
+        if !(1..=dev::MAX_ADVANCE_MS).contains(&ms) {
+            let detail = format!("ms 要在 1 到 {} 之间", dev::MAX_ADVANCE_MS);
+            return self.bad_request(id, &detail).await;
+        }
+        let offset = match dev::advance(&self.state.db, &clock, ms).await {
+            Ok(offset) => offset,
+            Err(err) => return self.internal(id, "dev_advance", err).await,
+        };
+        let (now, mut outcome) = match self.act(&Op::Sync).await {
+            Ok(done) => done,
+            Err(err) => return self.internal(id, "dev_advance", err).await,
+        };
+        tracing::info!(account = self.account.id, ms, offset, "开发工具：时间快进");
+        outcome.result = Ok(json!({ "clock_offset_ms": offset }));
+        self.reply(id, now, outcome).await
+    }
+
+    /// 操作的回复：成功或者被规则拒绝，都带上最新状态
+    async fn reply(&mut self, id: Value, now: Millis, outcome: Outcome) -> anyhow::Result<()> {
         let state = self.view(&outcome, now);
         let reply = match outcome.result {
             Ok(result) => json!({
@@ -244,6 +281,14 @@ impl Session<'_> {
                 "server_now": now, "state": state,
             }),
         };
+        self.send(reply).await
+    }
+
+    /// 服务端出错：记日志，告诉客户端稍后再试
+    async fn internal(&mut self, id: Value, op: &str, err: anyhow::Error) -> anyhow::Result<()> {
+        tracing::error!(account = self.account.id, op, "操作失败：{err:#}");
+        let reply =
+            json!({ "re": id, "ok": false, "code": "internal", "msg": "服务器出错了，请稍后再试" });
         self.send(reply).await
     }
 

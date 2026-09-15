@@ -1,8 +1,9 @@
 //! 服务端的时钟。验证码过期、发送限额、令牌有效期、花什么时候熟都按它算，
-//! 测试里换成 [`ManualClock`] 就能不等真实时间。
+//! 测试里换成 [`ManualClock`] 就能不等真实时间，开发时用 [`ShiftedClock`] 快进。
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -78,6 +79,59 @@ impl Clock for ManualClock {
     }
 }
 
+/// 比另一个时钟快一段、而且可以继续往前拨的时钟。开发时用来快进，
+/// 快进的总量存在库里（`server_meta.clock_offset_ms`），重启后接着用。
+pub struct ShiftedClock {
+    base: Arc<dyn Clock>,
+    offset: AtomicI64,
+    moved: Notify,
+}
+
+impl ShiftedClock {
+    pub fn new(base: Arc<dyn Clock>, offset: Millis) -> Self {
+        Self {
+            base,
+            offset: AtomicI64::new(offset),
+            moved: Notify::new(),
+        }
+    }
+
+    /// 比底下的时钟快多少毫秒
+    pub fn offset(&self) -> Millis {
+        self.offset.load(Ordering::SeqCst)
+    }
+
+    /// 至少快这么多（只会往前拨），叫醒所有在等的
+    pub fn raise_offset(&self, offset: Millis) {
+        self.offset.fetch_max(offset, Ordering::SeqCst);
+        self.moved.notify_waiters();
+    }
+}
+
+impl Clock for ShiftedClock {
+    fn now(&self) -> Millis {
+        self.base.now() + self.offset()
+    }
+
+    fn sleep_until(&self, at: Millis) -> Sleep<'_> {
+        Box::pin(async move {
+            loop {
+                let moved = self.moved.notified();
+                tokio::pin!(moved);
+                moved.as_mut().enable();
+                let offset = self.offset();
+                if self.base.now() + offset >= at {
+                    return;
+                }
+                tokio::select! {
+                    () = self.base.sleep_until(at - offset) => {}
+                    () = moved => {}
+                }
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,7 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn manual_sleep_ends_when_the_clock_gets_there() {
-        let clock = std::sync::Arc::new(ManualClock::new(0));
+        let clock = Arc::new(ManualClock::new(0));
         let sleeper = {
             let clock = clock.clone();
             tokio::spawn(async move { clock.sleep_until(10_000).await })
@@ -103,6 +157,36 @@ mod tests {
         assert!(!sleeper.is_finished());
         clock.advance(5_000);
         tokio::time::timeout(Duration::from_secs(1), sleeper)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shifted_sleep_ends_when_either_clock_gets_there() {
+        let base = Arc::new(ManualClock::new(0));
+        let clock = Arc::new(ShiftedClock::new(base.clone(), 1_000));
+        assert_eq!(clock.now(), 1_000);
+
+        let sleep = |at| {
+            let clock = clock.clone();
+            tokio::spawn(async move { clock.sleep_until(at).await })
+        };
+        let by_shift = sleep(5_000);
+        let by_base = sleep(8_000);
+        tokio::task::yield_now().await;
+        clock.raise_offset(5_000);
+        assert_eq!(clock.now(), 5_000);
+        tokio::time::timeout(Duration::from_secs(1), by_shift)
+            .await
+            .unwrap()
+            .unwrap();
+        // 只会往前拨
+        clock.raise_offset(2_000);
+        assert_eq!(clock.offset(), 5_000);
+        assert!(!by_base.is_finished());
+        base.advance(3_000);
+        tokio::time::timeout(Duration::from_secs(1), by_base)
             .await
             .unwrap()
             .unwrap();

@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use server::auth::AuthSettings;
-use server::{AppState, Config, MIGRATOR, app, live, phone};
+use server::clock::{ShiftedClock, SystemClock};
+use server::{AppState, Config, MIGRATOR, app, dev, live, phone};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
@@ -24,7 +25,20 @@ async fn main() -> anyhow::Result<()> {
     MIGRATOR.run(&db).await.context("run database migrations")?;
     phone::warm_up();
     tracing::warn!("短信是模拟的：验证码只打印在这个终端里，不会真的发出去");
+    // 开发时快进过的时间接着算，免得重启后时间倒回去
+    let offset = dev::clock_offset(&db)
+        .await
+        .context("read the clock offset")?;
+    let clock = Arc::new(ShiftedClock::new(Arc::new(SystemClock), offset));
+    if config.dev_tools {
+        tracing::warn!("开发工具开着：谁都能让服务端时间快进，正式环境不要开");
+    }
+    if offset > 0 {
+        tracing::warn!(offset_ms = offset, "服务端时间比真实时间快（开发时快进过）");
+    }
     let state = AppState {
+        clock: clock.clone(),
+        dev_clock: config.dev_tools.then_some(clock),
         auth: Arc::new(AuthSettings {
             per_day: config.sms_per_day,
             registration_open: config.registration_open,

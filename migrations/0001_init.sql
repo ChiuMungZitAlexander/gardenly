@@ -51,11 +51,13 @@ CREATE TABLE game_rules (
     rules JSONB NOT NULL CHECK (jsonb_typeof(rules) = 'object')
 );
 
--- 版本号，只有一行
+-- 版本号等，只有一行
 CREATE TABLE server_meta (
     id                 BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
     config_version     BIGINT NOT NULL DEFAULT 0 CHECK (config_version >= 0),
-    min_client_version TEXT NOT NULL DEFAULT '0.0.0' CHECK (min_client_version ~ '^[0-9]+\.[0-9]+\.[0-9]+$')
+    min_client_version TEXT NOT NULL DEFAULT '0.0.0' CHECK (min_client_version ~ '^[0-9]+\.[0-9]+\.[0-9]+$'),
+    -- 开发时用 DEV_TOOLS 快进过多少毫秒；服务端的时间 = 真实时间 + 它。正式环境一直是 0
+    clock_offset_ms    BIGINT NOT NULL DEFAULT 0 CHECK (clock_offset_ms >= 0)
 );
 INSERT INTO server_meta DEFAULT VALUES;
 

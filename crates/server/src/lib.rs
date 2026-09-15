@@ -4,12 +4,13 @@
 //! 花和全局数值在数据库里的读写（[`config_store`]，garden-admin 也用它），
 //! 手机号加短信验证码登录（[`auth`]，接口在 [`api`]），
 //! 正在用的配置和它的热更新（[`live`]），
-//! 以及玩家连上来玩的 WebSocket 会话（[`ws`]，每个操作见 [`game`]）。
+//! 以及玩家连上来玩的 WebSocket 会话（[`ws`]，每个操作见 [`game`]，开发用的快进见 [`dev`]）。
 
 pub mod api;
 pub mod auth;
 pub mod clock;
 pub mod config_store;
+pub mod dev;
 pub mod game;
 pub mod live;
 pub mod phone;
@@ -27,7 +28,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 
 use crate::auth::AuthSettings;
-use crate::clock::{Clock, SystemClock};
+use crate::clock::{Clock, ShiftedClock, SystemClock};
 use crate::live::Live;
 use crate::sessions::Sessions;
 use crate::sms::{ConsoleSms, SmsSender};
@@ -46,6 +47,8 @@ pub struct Config {
     pub sms_per_day: i64,
     /// 新号码能不能注册
     pub registration_open: bool,
+    /// 开发工具（时间快进）；正式环境不要开
+    pub dev_tools: bool,
 }
 
 impl Config {
@@ -59,6 +62,7 @@ impl Config {
             client_ip: env_or("CLIENT_IP_SOURCE", ClientIpSource::ConnectInfo)?,
             sms_per_day: env_or("SMS_PER_DAY", defaults.per_day)?,
             registration_open: env_or("REGISTRATION_OPEN", defaults.registration_open)?,
+            dev_tools: env_or("DEV_TOOLS", false)?,
         })
     }
 }
@@ -88,6 +92,8 @@ pub struct AppState {
     pub live: Live,
     /// 在线的连接，每个账号最多一个
     pub sessions: Sessions,
+    /// 打开开发工具时是 `clock` 本身，用来快进；没打开时为 None
+    pub dev_clock: Option<Arc<ShiftedClock>>,
 }
 
 impl AppState {
@@ -101,6 +107,7 @@ impl AppState {
             sms: Arc::new(ConsoleSms),
             auth: Arc::new(AuthSettings::default()),
             client_ip: ClientIpSource::ConnectInfo,
+            dev_clock: None,
         }
     }
 }
