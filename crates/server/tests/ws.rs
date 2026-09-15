@@ -115,6 +115,79 @@ async fn orders_come_back_after_the_cooldown(db: PgPool) {
     assert_eq!(reply["state"]["orders"][1]["state"], "open");
 }
 
+/// 浇水，返回什么时候熟
+async fn plant_and_water(c: &mut Client, plot: usize) -> i64 {
+    c.ok(json!({ "op": "plant", "plot": plot, "flower_id": "daisy" }))
+        .await;
+    let reply = c.ok(json!({ "op": "water", "plot": plot })).await;
+    let p = &reply["state"]["plots"][plot];
+    p["watered_at"].as_i64().unwrap() + p["grow_ms"].as_i64().unwrap()
+}
+
+fn pushes_named(c: &Client, name: &str) -> Vec<Value> {
+    c.pushes
+        .iter()
+        .filter(|p| p["push"] == name)
+        .cloned()
+        .collect()
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn ripe_flowers_are_pushed_once(db: PgPool) {
+    let (s, _, mut c, _) = start(db).await;
+    plant_and_water(&mut c, 0).await;
+    let both = plant_and_water(&mut c, 1).await;
+    s.advance(1_000);
+    let later = plant_and_water(&mut c, 2).await;
+
+    s.advance(both - NOW - 1_000);
+    let push = c.push("plot_ready").await;
+    assert_eq!(push["plots"], json!([0, 1]));
+    assert_eq!(push["server_now"], both);
+    assert!(push.get("state").is_none(), "存档没变，不用带状态");
+
+    s.advance(later - both);
+    let push = c.push("plot_ready").await;
+    assert_eq!(push["plots"], json!([2]));
+
+    // 之后不再推
+    s.advance(3_600_000);
+    c.ok(json!({ "op": "sync" })).await;
+    assert_eq!(pushes_named(&c, "plot_ready"), Vec::<Value>::new());
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn flowers_ripe_before_connecting_are_not_pushed(db: PgPool) {
+    let (s, addr, mut c, _) = start(db).await;
+    let ready_at = plant_and_water(&mut c, 0).await;
+    drop(c);
+    s.advance(ready_at - NOW);
+
+    let token = s.token(PHONE).await;
+    let mut c = Client::connect(addr, &token, VERSION).await;
+    let hello = c.push("hello").await;
+    assert_eq!(hello["state"]["plots"][0]["stage"], "growing");
+    s.advance(1_000);
+    c.ok(json!({ "op": "sync" })).await;
+    assert_eq!(pushes_named(&c, "plot_ready"), Vec::<Value>::new());
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn new_orders_are_pushed(db: PgPool) {
+    let (s, _, mut c, _) = start(db).await;
+    let r = rules(&s);
+    c.ok(json!({ "op": "order_reject", "slot": 1 })).await;
+    s.advance(r.order_cooldown_seconds * 1000);
+    let push = c.push("order_arrived").await;
+    assert_eq!(push["slots"], json!([1]));
+    assert_eq!(push["server_now"], NOW + r.order_cooldown_seconds * 1000);
+    assert_eq!(push["state"]["orders"][1]["state"], "open");
+
+    s.advance(r.order_cooldown_seconds * 1000);
+    c.ok(json!({ "op": "sync" })).await;
+    assert_eq!(pushes_named(&c, "order_arrived"), Vec::<Value>::new());
+}
+
 #[sqlx::test(migrator = "server::MIGRATOR")]
 async fn game_rule_errors_come_back_with_the_state(db: PgPool) {
     let (_, _, mut c, _) = start(db).await;

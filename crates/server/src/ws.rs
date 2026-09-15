@@ -7,10 +7,15 @@
 //! ← {"re": 17, "ok": true, "server_now": 1765270000000, "result": null, "state": {…}}
 //! ← {"re": 18, "ok": false, "code": "not_enough_water", "msg": "水不够", "server_now": …, "state": {…}}
 //! ← {"push": "config_changed", "config_version": 3, "server_now": …, "state": {…}}
+//! ← {"push": "plot_ready", "plots": [2, 5], "server_now": …}
+//! ← {"push": "order_arrived", "slots": [1], "server_now": …, "state": {…}}
 //! ```
 //!
 //! 每个操作都返回完整状态，客户端直接替换。断线重连后先看 `hello` 里的状态，
 //! 不要自动重发没收到回复的操作，免得重复扣钱。
+//!
+//! 花熟了推 `plot_ready`（存档没变，所以不带状态），订单位冷却完补上新订单推 `order_arrived`。
+//! 同一件事只推一次；客户端收到状态时已经过了的时间点不再推。
 //!
 //! 服务端关连接之前会先推一条说明（`kicked` 或 `update_required`），再用下面的关闭码关掉：
 //! 4400 请求不对、4401 令牌无效、4408 太久没动静、4409 在别处登录或已退出、
@@ -22,7 +27,7 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
-use engine::Millis;
+use engine::{Millis, OrderSlot, PlayerState, Plot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -101,6 +106,8 @@ async fn run(state: AppState, params: Params, mut socket: WebSocket) -> anyhow::
         config,
         tokens: OPS_PER_SECOND,
         refilled: Instant::now(),
+        shown: None,
+        told_until: now,
     };
     let result = session.serve(kicks).await;
     state.sessions.unregister(session.account.id, conn_id);
@@ -116,6 +123,10 @@ struct Session<'a> {
     /// 限频：令牌桶里还剩几个
     tokens: f64,
     refilled: Instant,
+    /// 最后一次发给客户端的存档
+    shown: Option<PlayerState>,
+    /// 这个时间点之前熟的花、到的订单，客户端都已经知道了
+    told_until: Millis,
 }
 
 impl Session<'_> {
@@ -139,7 +150,15 @@ impl Session<'_> {
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
         let mut last_heard = Instant::now();
+        let state: &AppState = self.state;
         loop {
+            let next = self.next_event();
+            let timer = async {
+                match next {
+                    Some(at) => state.clock.sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 msg = self.socket.recv() => {
                     let Some(Ok(msg)) = msg else { return Ok(()) };
@@ -176,6 +195,7 @@ impl Session<'_> {
                         self.send(push).await?;
                     }
                 }
+                () = timer => self.on_timer().await?,
                 _ = ping.tick() => {
                     if last_heard.elapsed() > IDLE_LIMIT {
                         return self.close(4408, kicked("idle", "太久没有动静，连接断开了")).await;
@@ -240,9 +260,52 @@ impl Session<'_> {
         Ok((now, outcome))
     }
 
-    fn view(&self, outcome: &Outcome, now: Millis) -> Value {
+    /// 要发给客户端的状态；记下客户端看到了什么
+    fn view(&mut self, outcome: &Outcome, now: Millis) -> Value {
         let view = StateView::new(&outcome.state, &self.config.config, now);
-        serde_json::to_value(view).unwrap_or(Value::Null)
+        let value = serde_json::to_value(view).unwrap_or(Value::Null);
+        self.shown = Some(outcome.state.clone());
+        self.told_until = self.told_until.max(now);
+        value
+    }
+
+    /// 下一次要推送的时间：客户端还不知道的、最早熟的花或冷却完的订单位
+    fn next_event(&self) -> Option<Millis> {
+        let shown = self.shown.as_ref()?;
+        let plots = shown.plots.iter().filter_map(Plot::ready_at);
+        let orders = shown.orders.iter().filter_map(cooling_until);
+        plots.chain(orders).filter(|&at| at > self.told_until).min()
+    }
+
+    /// 到点了：推熟了的花，补订单
+    async fn on_timer(&mut self) -> anyhow::Result<()> {
+        let now = self.state.clock.now();
+        let Some(shown) = &self.shown else {
+            return Ok(());
+        };
+        let due = |at: Millis| at > self.told_until && at <= now;
+        let ready: Vec<usize> = (0..shown.plots.len())
+            .filter(|&i| shown.plots[i].ready_at().is_some_and(due))
+            .collect();
+        let orders_due = shown.orders.iter().filter_map(cooling_until).any(due);
+        if !ready.is_empty() {
+            let push = json!({ "push": "plot_ready", "plots": ready, "server_now": now });
+            self.send(push).await?;
+        }
+        if orders_due {
+            let (now, outcome) = self.act(&Op::Sync).await?;
+            if !outcome.new_orders.is_empty() {
+                let push = json!({
+                    "push": "order_arrived",
+                    "slots": outcome.new_orders,
+                    "server_now": now,
+                    "state": self.view(&outcome, now),
+                });
+                self.send(push).await?;
+            }
+        }
+        self.told_until = self.told_until.max(now);
+        Ok(())
     }
 
     /// 限频：每秒补 OPS_PER_SECOND 个令牌，最多攒这么多；没有令牌就拒绝
@@ -271,6 +334,14 @@ impl Session<'_> {
 
     async fn close(&mut self, code: u16, push: Value) -> anyhow::Result<()> {
         close(&mut self.socket, code, push).await
+    }
+}
+
+/// 订单位冷却到什么时候；有订单的位置为 None
+fn cooling_until(slot: &OrderSlot) -> Option<Millis> {
+    match slot {
+        OrderSlot::Cooling { ready_at } => Some(*ready_at),
+        OrderSlot::Open(_) => None,
     }
 }
 

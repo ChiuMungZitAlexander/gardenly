@@ -34,7 +34,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
     "time",
 ] }
 time = { version = "0.3.55", features = ["parsing"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
