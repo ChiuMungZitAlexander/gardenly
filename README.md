@@ -9,7 +9,7 @@
 | `crates/engine` | 玩法规则：播种、浇水、收获、仓库、订单、升级、解锁、买地、升星。纯函数，时间和随机数由外面传入 |
 | `crates/content` | 读 `content/` 里的 yaml 并校验 |
 | `crates/server` | 游戏服务端：axum（HTTP + WebSocket）+ sqlx（PostgreSQL） |
-| `crates/admin` | `garden-admin` 管理命令：校验、导入花和数值，建测试账号 |
+| `crates/admin` | `garden-admin` 管理命令：校验、导入花和数值，建测试账号，改最低客户端版本 |
 | `migrations/` | 数据库表结构 |
 | `content/flowers/*.yaml` | 每朵花一个文件 |
 | `content/rules.yaml` | 全局数值、每级经验、地价 |
@@ -78,6 +78,91 @@ curl -X POST localhost:8080/api/logout -H 'authorization: Bearer <token>'
 cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 246810 --nickname 测试一号
 ```
 
+## 游戏连接
+
+客户端先 `GET /api/config` 拿整套配置（花、全局数值、每级经验、地价）。响应带 ETag，
+下次带上 `If-None-Match`，配置没变就是 304，可以用缓存。
+
+然后连 WebSocket：`GET /ws?token=<登录令牌>&client_version=<主.次.修订>`。消息都是 JSON 文本。
+
+```text
+← {"push": "hello", "server_now": 1765270000000, "config_version": 3, "account": {…}, "state": {…}}
+→ {"id": 1, "op": "plant", "plot": 0, "flower_id": "daisy"}
+← {"re": 1, "ok": true, "server_now": …, "result": null, "state": {…}}
+→ {"id": 2, "op": "harvest", "plot": 0}
+← {"re": 2, "ok": false, "code": "not_grown", "msg": "还没成熟", "server_now": …, "state": {…}}
+```
+
+- `id` 是客户端自己编的非负整数，回复里的 `re` 就是它。
+- 每个回复和大多数推送都带完整的 `state`，客户端直接整个换掉，不用自己算。
+  `state` 里除了存档，还有现在的水量 `water_now`、下一滴水的时间 `next_water_at`、
+  升级还差的经验 `xp_to_next`、下一块地 `next_plot`。
+- 倒计时按 `server_now` 和本机时间的差来算，不要直接用本机时间。
+- 断线重连后以 `hello` 里的状态为准，**不要自动重发没收到回复的操作**，免得重复扣钱。
+- 每条连接每秒最多 10 个操作，超了回 `rate_limited`。
+
+| 操作 | 参数 | `result` |
+|---|---|---|
+| `sync` | | null，只拿最新状态 |
+| `plant` | `plot`, `flower_id` | null |
+| `clear` | `plot` | null，铲掉播了种还没浇水的地 |
+| `water` | `plot` | null |
+| `harvest` | `plot` | 这次得到的 `qty` `coins` `essence` `xp` |
+| `unlock_flower` | `flower_id` | null |
+| `buy_plot` | | null |
+| `star_up` | `flower_id` | 新星位的 buff `{type, tier}` |
+| `reroll` | `flower_id`, `slot` | 刷出来的 buff，等 `resolve_reroll` |
+| `resolve_reroll` | `replace` | null |
+| `order_complete` | `slot` | 拿到的 `coins` `flower_coins` `xp` |
+| `order_reject` | `slot` | null |
+
+`plot` 和 `slot` 都从 0 数。被规则拒绝时 `ok` 是 false，`code` 是给程序看的，`msg` 是给玩家看的中文；
+看不懂的请求回 `bad_request`，服务端出错回 `internal`。
+
+服务端主动推的：
+
+| 推送 | 什么时候 | 带状态 |
+|---|---|---|
+| `hello` | 刚连上 | 是 |
+| `plot_ready` | 有花熟了，`plots` 是哪几块地 | 否，存档没变 |
+| `order_arrived` | 订单位冷却完来了新订单，`slots` 是哪几个位置 | 是 |
+| `config_changed` | 导入了新配置，客户端要重新拿 `/api/config` | 是 |
+| `kicked` / `update_required` | 连接马上要被关掉，`msg` 是原因 | 否 |
+
+客户端收到状态时已经熟了的花、已经来了的订单不会再推。
+
+服务端关连接用的关闭码：
+
+| 关闭码 | 原因 |
+|---|---|
+| 4400 | 请求不对，比如没带 `client_version` |
+| 4401 | 令牌无效或过期，要重新登录 |
+| 4408 | 90 秒没收到任何消息（服务端每 30 秒 ping 一次，浏览器会自动回 pong） |
+| 4409 | 账号在别处登录了，或者已经退出登录 |
+| 4426 | 客户端版本太旧，要更新 |
+| 4503 | 服务端还没导入配置 |
+
+### 最低客户端版本
+
+```bash
+cargo run -p garden-admin -- min-client-version         # 看现在的
+cargo run -p garden-admin -- min-client-version 1.2.0   # 改：低于 1.2.0 的连不上，在线的收到 update_required 后断开
+```
+
+### 开发时快进时间
+
+`.env` 里设 `DEV_TOOLS=true` 后，客户端可以发 `{"id": 9, "op": "dev_advance", "ms": 3600000}`
+让服务端时间快进一小时，不用真的等花长熟、订单冷却。快进对所有玩家生效，不能倒回去；
+快进的总量存在库里，重启后接着用。没开时回 `dev_tools_off`。**正式环境不要开。**
+
 ## 数据库
 
 表结构在 `migrations/0001_init.sql`，服务端启动时自动执行。正式环境第一次部署之前直接改这个文件；部署之后只追加新的迁移文件。
+
+改过 `0001_init.sql` 后，已经建过表的本地库启动时会报 `migration 1 was previously applied but has been modified`，
+要把本地库清掉重建（里面的账号和存档会没有）：
+
+```bash
+docker compose down -v && docker compose up -d db   # 用 docker compose 起的库
+cargo run -p garden-admin -- import                 # 重新导入花和数值
+```
