@@ -285,7 +285,7 @@ pub struct Client {
     pub pushes: Vec<Value>,
 }
 
-/// 连接被关掉了：关闭码和原因
+/// 连接被关掉了：关闭码和原因；没收到关闭帧就断了是 0
 #[derive(Debug, PartialEq, Eq)]
 pub struct Closed(pub u16, pub String);
 
@@ -311,9 +311,10 @@ impl Client {
             match next {
                 Some(Ok(Message::Text(text))) => return Ok(serde_json::from_str(&text).unwrap()),
                 Some(Ok(Message::Close(frame))) => {
+                    // 关闭帧里没有关闭码时按惯例记成 1005
                     let (code, reason) = frame
                         .map(|f| (u16::from(f.code), f.reason.to_string()))
-                        .unwrap_or_default();
+                        .unwrap_or((1005, String::new()));
                     return Err(Closed(code, reason));
                 }
                 Some(Ok(_)) => continue,
@@ -365,6 +366,12 @@ impl Client {
             }
             self.pushes.push(msg);
         }
+    }
+
+    /// 客户端主动关连接，等服务端回的关闭帧
+    pub async fn close(&mut self) -> Closed {
+        self.ws.close(None).await.unwrap();
+        self.closed().await
     }
 
     /// 等连接被关掉，返回关闭码；之前的消息存进 pushes

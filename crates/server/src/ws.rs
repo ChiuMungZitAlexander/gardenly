@@ -45,6 +45,8 @@ use crate::sessions::Kick;
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// 这么久没收到客户端任何消息（包括 pong）就断开
 const IDLE_LIMIT: Duration = Duration::from_secs(90);
+/// 客户端关连接时，最多等这么久把回复的关闭帧发完
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// 每条连接每秒最多几个操作，可以短暂攒到这么多
 const OPS_PER_SECOND: f64 = 10.0;
 
@@ -168,7 +170,11 @@ impl Session<'_> {
                     last_heard = Instant::now();
                     match msg {
                         Message::Text(text) => self.handle(text.as_str()).await?,
-                        Message::Close(_) => return Ok(()),
+                        Message::Close(_) => {
+                            // 再读一次，让回给客户端的关闭帧发出去，客户端那边才算正常关闭
+                            let _ = tokio::time::timeout(CLOSE_GRACE, self.socket.recv()).await;
+                            return Ok(());
+                        }
                         _ => {}
                     }
                 }

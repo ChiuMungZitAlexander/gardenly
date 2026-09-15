@@ -250,6 +250,13 @@ async fn dev_advance_needs_a_sensible_amount(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
+async fn closing_from_the_client_is_clean(db: PgPool) {
+    let (_, _, mut c, _) = start(db).await;
+    // 服务端回了关闭帧（没有关闭码时是 1005），不是直接断开（0）
+    assert_eq!(c.close().await, Closed(1005, String::new()));
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
 async fn game_rule_errors_come_back_with_the_state(db: PgPool) {
     let (_, _, mut c, _) = start(db).await;
     let reply = c.call(json!({ "op": "water", "plot": 99 })).await;
