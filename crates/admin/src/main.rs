@@ -7,6 +7,8 @@
 //! garden-admin import --allow-change    改已有的花时要加这个
 //! garden-admin test-account --phone "+1 555 010 0100" --code 246810 [--nickname 测试一号]
 //!                                       建测试账号：不发短信，用固定验证码登录
+//! garden-admin min-client-version       看最低客户端版本
+//! garden-admin min-client-version 1.2.0 改最低客户端版本，旧客户端要更新才能进
 //! ```
 //!
 //! 数据库地址读环境变量 `DATABASE_URL`（也可以写在 `.env` 里）。
@@ -19,6 +21,7 @@ use clap::{Parser, Subcommand};
 use server::auth;
 use server::clock::{Clock, SystemClock};
 use server::config_store::{self, ImportOptions, ImportPlan, ImportResult};
+use server::live::{self, ClientVersion};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
@@ -60,6 +63,11 @@ enum Command {
         /// 昵称；不填时新账号随机起名，已有账号不改
         #[arg(long)]
         nickname: Option<String>,
+    },
+    /// 看或改最低客户端版本：低于它的客户端连不上，在线的会被要求更新后断开
+    MinClientVersion {
+        /// 新的最低版本，比如 1.2.0；不填就只看
+        version: Option<ClientVersion>,
     },
 }
 
@@ -125,6 +133,23 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 account.nickname,
                 if created { "建好了" } else { "已更新" }
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::MinClientVersion { version } => {
+            let db = connect().await?;
+            let Some(version) = version else {
+                let current = live::min_client_version(&db).await?;
+                println!("最低客户端版本是 {current}。");
+                return Ok(ExitCode::SUCCESS);
+            };
+            let old = live::set_min_client_version(&db, version).await?;
+            if old == version {
+                println!("最低客户端版本本来就是 {version}，没有变。");
+            } else {
+                println!(
+                    "最低客户端版本 {old} → {version}。低于 {version} 的客户端要更新才能进，在线的会被断开。"
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
     }

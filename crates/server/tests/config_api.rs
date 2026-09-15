@@ -83,14 +83,10 @@ async fn the_server_picks_up_imports_and_version_changes(db: PgPool) {
     config_store::import(&db, &config, options).await.unwrap();
     wait_for(&s.live, |snap| snap.config_version() == Some(1)).await;
 
-    sqlx::query("UPDATE server_meta SET min_client_version = '1.2.0'")
-        .execute(&db)
+    let old = live::set_min_client_version(&db, ClientVersion(1, 2, 0))
         .await
         .unwrap();
-    sqlx::query("SELECT pg_notify('client_version_changed', '1.2.0')")
-        .execute(&db)
-        .await
-        .unwrap();
+    assert_eq!(old, ClientVersion(0, 0, 0));
     wait_for(&s.live, |snap| {
         snap.min_client_version == ClientVersion(1, 2, 0)
     })

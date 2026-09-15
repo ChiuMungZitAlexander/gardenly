@@ -53,15 +53,9 @@ impl Live {
 
     /// 从库里重新读；配置版本或最低客户端版本变了才通知订阅者
     pub async fn reload(&self, db: &PgPool) -> Result<()> {
-        let config = config_store::load(db).await?.map(Arc::new);
-        let min: String = sqlx::query_scalar("SELECT min_client_version FROM server_meta")
-            .fetch_one(db)
-            .await?;
         let snapshot = Snapshot {
-            config,
-            min_client_version: min
-                .parse()
-                .map_err(|e: String| anyhow!("server_meta.min_client_version: {e}"))?,
+            config: config_store::load(db).await?.map(Arc::new),
+            min_client_version: min_client_version(db).await?,
         };
         self.0.send_if_modified(|current| {
             let changed = current.config_version() != snapshot.config_version()
@@ -73,6 +67,37 @@ impl Live {
         });
         Ok(())
     }
+}
+
+/// 库里的最低客户端版本
+pub async fn min_client_version(db: &PgPool) -> Result<ClientVersion> {
+    let min: String = sqlx::query_scalar("SELECT min_client_version FROM server_meta")
+        .fetch_one(db)
+        .await?;
+    min.parse()
+        .map_err(|e: String| anyhow!("server_meta.min_client_version: {e}"))
+}
+
+/// 改最低客户端版本，返回原来的。所有服务端收到通知后，
+/// 低于这个版本的客户端连不上，在线的会收到 `update_required` 后断开。
+pub async fn set_min_client_version(db: &PgPool, version: ClientVersion) -> Result<ClientVersion> {
+    let mut tx = db.begin().await?;
+    let old: String = sqlx::query_scalar("SELECT min_client_version FROM server_meta FOR UPDATE")
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE server_meta SET min_client_version = $1")
+        .bind(version.to_string())
+        .execute(&mut *tx)
+        .await?;
+    // 提交时才真正发出去
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(CLIENT_VERSION_CHANNEL)
+        .bind(version.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    old.parse()
+        .map_err(|e: String| anyhow!("server_meta.min_client_version: {e}"))
 }
 
 /// 后台一直听着配置和最低版本的变化，有变化就重新读。

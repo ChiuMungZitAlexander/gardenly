@@ -192,3 +192,34 @@ async fn test_account_rejects_bad_input(db: PgPool) {
         assert!(stderr(&o).contains(message), "{}", stderr(&o));
     }
 }
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn min_client_version_shows_and_sets(db: PgPool) {
+    let url = url_of(&db);
+    let o = garden_admin(&["min-client-version"], Some(&url));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "最低客户端版本是 0.0.0。\n");
+
+    let o = garden_admin(&["min-client-version", "1.2.0"], Some(&url));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "最低客户端版本 0.0.0 → 1.2.0。低于 1.2.0 的客户端要更新才能进，在线的会被断开。\n"
+    );
+    let o = garden_admin(&["min-client-version", "1.2.0"], Some(&url));
+    assert_eq!(stdout(&o), "最低客户端版本本来就是 1.2.0，没有变。\n");
+
+    let o = garden_admin(&["min-client-version", "1.2"], Some(&url));
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("不是 主.次.修订 格式的版本号"),
+        "{}",
+        stderr(&o)
+    );
+
+    let stored: String = sqlx::query_scalar("SELECT min_client_version FROM server_meta")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored, "1.2.0");
+}
