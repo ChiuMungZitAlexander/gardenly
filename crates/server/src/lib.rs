@@ -9,6 +9,7 @@ pub mod auth;
 pub mod clock;
 pub mod config_store;
 pub mod phone;
+pub mod player_store;
 pub mod sms;
 
 use std::sync::Arc;
