@@ -2,24 +2,24 @@ id: evening_primrose
 name: 月见草
 description: 傍晚才开，睡前种下，第二天一早收。
 grade: yi                            # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
-unlock_level: 7
-unlock_cost: 1000                    # 到等级后还要多少花币解锁；0 = 到等级就能种
-grow_seconds: 14400                  # 浇水后多久成熟（秒）
+unlock_level: 25
+unlock_cost: 8900                    # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 10800                  # 浇水后多久成熟（秒）
 harvest_qty: 1                       # 每次收获几朵，进仓库
-harvest_coins: 76                    # 每次收获给的金币
-order_price: 380                     # 订单里每朵值多少金币
-xp: 25                               # 每次收获给的经验
+harvest_coins: 15                    # 每次收获给的金币
+order_price: 150                     # 订单里每朵值多少金币
+xp: 15                               # 每次收获给的经验
 asset: flowers/evening_primrose.png
 available_from: 2026-12-01T00:00:00+08:00
 
 # 升星
-essence: 24                          # 每次收获掉几个本花精华
+essence: 30                          # 每次收获掉几个本花精华
 stars:                               # 升到 1、2、3 星各要：本花精华、金币
-  - { essence: 480, coins: 1600 }
-  - { essence: 1200, coins: 4800 }
-  - { essence: 2400, coins: 12800 }
-reroll_cost: 2400                    # 刷新一个 buff 要多少金币
+  - { essence: 1500, coins: 3000 }
+  - { essence: 4000, coins: 9000 }
+  - { essence: 8000, coins: 24000 }
+reroll_cost: 4500                    # 刷新一个 buff 要多少金币
 buffs:                               # 1–5 级 buff 的数值（越高级越难出）
-  essence: [24, 48, 72, 96, 120]     # 每次收获多掉几个本花精华
-  coins: [19, 38, 57, 76, 114]       # 每次收获多拿几个金币
+  essence: [30, 60, 90, 120, 150]    # 每次收获多掉几个本花精华
+  coins: [4, 8, 11, 15, 22]          # 每次收获多拿几个金币
   grow: [4, 8, 12, 16, 20]           # 成熟时间缩短百分之几

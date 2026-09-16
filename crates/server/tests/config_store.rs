@@ -133,13 +133,8 @@ async fn changing_an_existing_flower_needs_allow_change(db: PgPool) {
         }]
     );
     let stored = config_store::load(&db).await.unwrap().unwrap();
-    assert_eq!(
-        (
-            stored.version,
-            stored.config.flower("daisy").unwrap().grow_seconds
-        ),
-        (1, 10)
-    );
+    assert_eq!(stored.version, 1);
+    assert_eq!(stored.config, content());
 
     let report = config_store::import(&db, &c, ALLOW_CHANGE).await.unwrap();
     assert_eq!(report.result, ImportResult::Imported { version: 2 });

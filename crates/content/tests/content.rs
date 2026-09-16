@@ -248,7 +248,12 @@ mod rules_file {
 
     #[test]
     fn reports_a_missing_plot_price() {
-        let r = rules_with(|s| s.replace("  64: 360000\n", ""));
+        let r = rules_with(|s| {
+            s.lines()
+                .filter(|l| !l.starts_with("  64: "))
+                .map(|l| format!("{l}\n"))
+                .collect()
+        });
         assert_eq!(
             problems(&[rose(|s| s)], &r),
             ["rules.yaml: plot_costs: plot 64: missing price"]
