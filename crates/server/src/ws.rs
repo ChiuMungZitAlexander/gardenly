@@ -17,7 +17,8 @@
 //! 花熟了推 `plot_ready`（存档没变，所以不带状态），订单位冷却完补上新订单推 `order_arrived`。
 //! 同一件事只推一次；客户端收到状态时已经过了的时间点不再推。
 //!
-//! 设了 `DEV_TOOLS=true` 时还能发 `{"op": "dev_advance", "ms": 3600000}` 让服务端时间快进，见 [`crate::dev`]。
+//! 设了 `DEV_TOOLS=true` 时还能发 `{"op": "dev_advance", "ms": 3600000}` 让服务端时间快进，见 [`crate::dev`]，
+//! 而且不限频。
 //!
 //! 服务端关连接之前会先推一条说明（`kicked` 或 `update_required`），再用下面的关闭码关掉：
 //! 4400 请求不对、4401 令牌无效、4408 太久没动静、4409 在别处登录或已退出、
@@ -359,8 +360,12 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// 限频：每秒补 OPS_PER_SECOND 个令牌，最多攒这么多；没有令牌就拒绝
+    /// 限频：每秒补 OPS_PER_SECOND 个令牌，最多攒这么多；没有令牌就拒绝。
+    /// 开了开发工具时不限，机器人要一口气玩很多天
     fn take_token(&mut self) -> bool {
+        if self.state.dev_clock.is_some() {
+            return true;
+        }
         let elapsed = self.refilled.elapsed().as_secs_f64();
         self.refilled = Instant::now();
         self.tokens = (self.tokens + elapsed * OPS_PER_SECOND).min(OPS_PER_SECOND);

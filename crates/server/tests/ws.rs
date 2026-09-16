@@ -307,6 +307,18 @@ async fn more_than_10_actions_a_second_are_refused(db: PgPool) {
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
+async fn dev_tools_lift_the_rate_limit(db: PgPool) {
+    let (_, mut c) = start_with_dev_tools(db).await;
+    for id in 0..30 {
+        c.send_raw(&json!({ "id": id, "op": "sync" }).to_string())
+            .await;
+    }
+    for _ in 0..30 {
+        assert_eq!(c.recv().await.unwrap()["ok"], true);
+    }
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
 async fn a_bad_token_is_turned_away(db: PgPool) {
     let s = Server::new(db);
     s.import_content().await;
