@@ -71,6 +71,8 @@ enum Until {
     All,
     /// 玩够 --days 天
     Days,
+    /// 只上线一次，做完能做的就停，不快进时间（服务端不用开开发工具，可以检查线上）
+    Visit,
 }
 
 #[tokio::main]
@@ -89,6 +91,7 @@ async fn main() -> ExitCode {
             Until::Star => Goal::FirstStar,
             Until::All => Goal::AllFlowers,
             Until::Days => Goal::Days(cli.days),
+            Until::Visit => Goal::OneVisit,
         },
         max_days: cli.max_days,
         drop_every: cli.drop_every,

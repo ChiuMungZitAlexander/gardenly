@@ -1,7 +1,8 @@
 //! 命令行机器人：像玩家一样通过 WebSocket 玩，用来做端到端测试。
 //!
 //! 玩法策略和数值模拟共用 [`sim::strategy`]，作息也和模拟玩家一样（[`sim::run::Player`]）。
-//! 两次上线之间用开发工具 `dev_advance` 把服务端时间快进过去，所以服务端要开 `DEV_TOOLS`。
+//! 两次上线之间用开发工具 `dev_advance` 把服务端时间快进过去，所以服务端要开 `DEV_TOOLS`；
+//! 只上线一次（[`Goal::OneVisit`]）时不快进，可以拿来检查线上。
 //! 只能用测试账号（`garden-admin test-account`），因为要知道验证码。
 //!
 //! 可以故意断线（发完操作不等回复就断）和在「另一台设备」上登录把自己挤下线，
@@ -26,6 +27,8 @@ pub enum Goal {
     AllFlowers,
     /// 玩够这么多天（游戏里的时间）
     Days(f64),
+    /// 只上线一次：做完手上能做的就停，不快进时间。服务端不用开开发工具，可以拿来检查线上
+    OneVisit,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +116,7 @@ pub async fn run(opts: &Options) -> anyhow::Result<Summary> {
         let next_visit = opts.player.next_visit_after(arrived);
         let op = match next_action(&game.state, config, game.now, next_visit) {
             Some(action) => op_for(&action),
+            None if opts.goal == Goal::OneVisit => break,
             None => {
                 // 没事可做：等订单位冷却完接着交，或者下线到下次上线
                 let until = wait_for_order(&game.state, arrived, game.now, next_visit)
@@ -281,6 +285,7 @@ impl Bot<'_> {
                 )
             }),
             Goal::Days(days) => (game.now - start) as f64 >= days * DAY as f64,
+            Goal::OneVisit => false,
         }
     }
 }

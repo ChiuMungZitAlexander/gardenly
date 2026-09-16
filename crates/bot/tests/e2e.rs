@@ -16,11 +16,11 @@ const PHONE: &str = "+15550100100";
 const CODE: &str = "246810";
 
 /// 导入仓库里的花和数值，建测试账号，在随便一个端口上起服务端
-async fn serve(db: PgPool) -> SocketAddr {
+async fn serve(db: PgPool, dev_tools: bool) -> SocketAddr {
     let clock = Arc::new(ShiftedClock::new(Arc::new(SystemClock), 0));
     let state = AppState {
         clock: clock.clone(),
-        dev_clock: Some(clock.clone()),
+        dev_clock: dev_tools.then(|| clock.clone()),
         ..AppState::new(db.clone())
     };
     let content = content::load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"))
@@ -58,8 +58,27 @@ fn options(addr: SocketAddr) -> Options {
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
+async fn one_visit_needs_no_dev_tools(db: PgPool) {
+    let addr = serve(db, false).await;
+    let opts = Options {
+        goal: Goal::OneVisit,
+        ..options(addr)
+    };
+    let s = bot::run(&opts).await.unwrap_or_else(|e| panic!("{e:#}"));
+    assert!(s.refused.is_empty(), "{:?}", s.refused);
+    // 开局的地都种上、浇了水
+    assert!(
+        s.state.plots.iter().all(|p| p.ready_at().is_some()),
+        "{:?}",
+        s.state.plots
+    );
+    // 没有快进：只过了真实的几秒
+    assert!(s.days < 0.001, "{} days", s.days);
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
 async fn plays_from_a_new_account_to_the_first_star(db: PgPool) {
-    let addr = serve(db).await;
+    let addr = serve(db, true).await;
     let opts = Options {
         drop_every: Some(997),
         relogin_every: Some(1999),
