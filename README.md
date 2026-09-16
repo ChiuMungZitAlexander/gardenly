@@ -11,6 +11,7 @@
 | `crates/server` | 游戏服务端：axum（HTTP + WebSocket）+ sqlx（PostgreSQL） |
 | `crates/admin` | `garden-admin` 管理命令：校验、导入花和数值，建测试账号，改最低客户端版本 |
 | `crates/sim` | `garden-sim` 数值模拟：两种玩家直接用 engine 玩几十天，和节奏目标比 |
+| `crates/bot` | `garden-bot` 机器人：像玩家一样通过 WebSocket 玩，做端到端测试 |
 | `migrations/` | 数据库表结构 |
 | `content/flowers/*.yaml` | 每朵花一个文件 |
 | `content/rules.yaml` | 全局数值、每级经验、地价 |
@@ -177,6 +178,26 @@ cargo run -p garden-admin -- min-client-version 1.2.0   # 改：低于 1.2.0 的
 让服务端时间快进一小时，不用真的等花长熟、订单冷却。快进对所有玩家生效，不能倒回去；
 快进的总量存在库里，重启后接着用。没开时回 `dev_tools_off`。开着时也不限频，方便机器人一口气玩很多天。
 **正式环境不要开。**
+
+### 机器人
+
+`garden-bot` 用测试账号连服务端，像玩家一样从新号开始玩，玩法和作息都和数值模拟里的玩家一样，
+两次上线之间用 `dev_advance` 快进，所以服务端要开开发工具：
+
+```bash
+cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 246810
+DEV_TOOLS=true cargo run --release -p server
+# 另开一个终端
+cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810                 # 一直在线，玩到第一颗星
+cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810 --player 2h --until days --days 7
+cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810 --until all      # 玩到所有花都能种
+```
+
+- 一路打印升级、买地、解锁、升星，最后打印一共发了几个操作、被拒绝几个；有被拒绝的就算失败。
+- `--drop-every 500`：每 500 个操作故意断一次线（发完不等回复就断），重连后按服务端的状态接着玩。
+- `--relogin-every 1000`：每 1000 个操作在「另一台设备」上登录一次，把自己挤下线，再用新令牌连回来。
+- 快进对所有玩家生效，别和手测用同一个库。
+- `cargo test` 里有同样的端到端测试：起一个服务端，机器人一直在线玩到 20 级、升第一颗星，中途断线、被挤下线。
 
 ## 数据库
 

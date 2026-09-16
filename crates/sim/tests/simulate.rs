@@ -2,10 +2,40 @@
 
 use std::path::Path;
 
-use sim::run::{Player, simulate, start_of_play};
+use sim::run::{DAY, HOUR, MINUTE, Player, simulate, start_of_play};
 
 fn config() -> engine::Config {
     content::load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")).unwrap()
+}
+
+#[test]
+fn finds_the_next_visit() {
+    let config = config();
+    // 东八区 0 点
+    let midnight = start_of_play(&config);
+    let p = Player::every_two_hours();
+    assert_eq!(p.next_visit_after(midnight), midnight + 8 * HOUR);
+    assert_eq!(
+        p.next_visit_after(midnight + 8 * HOUR),
+        midnight + 10 * HOUR
+    );
+    assert_eq!(
+        p.next_visit_after(midnight + 9 * HOUR),
+        midnight + 10 * HOUR
+    );
+    assert_eq!(
+        p.next_visit_after(midnight + 22 * HOUR),
+        midnight + DAY + 8 * HOUR
+    );
+    let p = Player::always_online();
+    assert_eq!(
+        p.next_visit_after(midnight + 8 * HOUR + 1),
+        midnight + 8 * HOUR + 5 * MINUTE
+    );
+    assert_eq!(
+        p.next_visit_after(midnight + 23 * HOUR + 59 * MINUTE),
+        midnight + DAY + 8 * HOUR
+    );
 }
 
 #[test]

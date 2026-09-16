@@ -8,11 +8,11 @@ pub const MINUTE: Millis = 60_000;
 pub const HOUR: Millis = 60 * MINUTE;
 pub const DAY: Millis = 24 * HOUR;
 /// 模拟按东八区的作息算
-const UTC_OFFSET: Millis = 8 * HOUR;
+pub const UTC_OFFSET: Millis = 8 * HOUR;
 /// 一次上线最多做这么多步，防止策略出错时死循环
 const MAX_STEPS_PER_VISIT: usize = 100_000;
 /// 一次上线最多待多久：交完单等订单位冷却、接着交新订单，直到交不上或者到点
-const MAX_VISIT: Millis = 10 * MINUTE;
+pub const MAX_VISIT: Millis = 10 * MINUTE;
 
 /// 方案里的两种玩家
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,29 @@ impl Player {
             visits: (8 * HOUR..24 * HOUR).step_by(2 * HOUR as usize).collect(),
         }
     }
+
+    /// `t` 之后（不含 `t`）下一次上线的时间
+    pub fn next_visit_after(&self, t: Millis) -> Millis {
+        let midnight = (t + UTC_OFFSET).div_euclid(DAY) * DAY - UTC_OFFSET;
+        [midnight, midnight + DAY]
+            .into_iter()
+            .flat_map(|day| self.visits.iter().map(move |v| day + v))
+            .find(|&v| v > t)
+            .expect("每天至少上线一次")
+    }
+}
+
+/// 没事可做时要不要多待一会儿：有订单位在 `arrived`（这次上线的时间）之后
+/// [`MAX_VISIT`] 以内、下次上线之前冷却完，就等到那个时间，接着交新订单
+pub fn wait_for_order(
+    state: &PlayerState,
+    arrived: Millis,
+    now: Millis,
+    next_visit: Millis,
+) -> Option<Millis> {
+    state
+        .next_order_at()
+        .filter(|&at| at > now && at - arrived <= MAX_VISIT && at < next_visit)
 }
 
 /// 模拟中发生的事，`day` 是从第一次上线起过了几天（可以有小数）
@@ -183,12 +206,12 @@ pub fn simulate(config: &Config, player: &Player, start: Millis, days: usize, se
                 Some(action) => action,
                 None => {
                     // 有订单位在冷却就等它来新订单，看能不能接着交
-                    match state.next_order_at() {
-                        Some(at) if at > now && at - arrived <= MAX_VISIT && at < next_visit => {
+                    match wait_for_order(&state, arrived, now, next_visit) {
+                        Some(at) => {
                             now = at;
                             continue;
                         }
-                        _ => break,
+                        None => break,
                     }
                 }
             };
