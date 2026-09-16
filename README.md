@@ -10,6 +10,7 @@
 | `crates/content` | 读 `content/` 里的 yaml 并校验 |
 | `crates/server` | 游戏服务端：axum（HTTP + WebSocket）+ sqlx（PostgreSQL） |
 | `crates/admin` | `garden-admin` 管理命令：校验、导入花和数值，建测试账号，改最低客户端版本 |
+| `crates/sim` | `garden-sim` 数值模拟：两种玩家直接用 engine 玩几十天，和节奏目标比 |
 | `migrations/` | 数据库表结构 |
 | `content/flowers/*.yaml` | 每朵花一个文件 |
 | `content/rules.yaml` | 全局数值、每级经验、地价 |
@@ -46,6 +47,18 @@ cargo run -p garden-admin -- import             # 写入数据库，配置版本
 - 改已有的花会先列出改了哪些字段，确认后加 `--allow-change` 再运行才会写入。
 - 库里有、文件里没有的花不会被删除，只会提示。
 - 花的时间要带时区，如 `2026-12-01T00:00:00+08:00`。
+
+改数值之前先跑数值模拟，看节奏有没有对上目标：
+
+```bash
+cargo run --release -p sim               # 两种玩家各 5 个种子、40 天，输出 Markdown 报告
+cargo run --release -p sim -- --days 60 --seeds 10
+cargo run --release -p sim -- --json     # 输出每天的数据，给调数值的脚本用
+```
+
+- 「一直在线」：8 点到 24 点每 5 分钟上线一次；「每 2 小时」：8、10……22 点各上线一次。
+- 模拟玩家用贪心策略：先收获、交单、解锁、升星、买地，再浇水、播种（先种订单缺的花，再种库存最少的花）。订单从不拒绝。
+- 同一个种子每次结果都一样，方便对比改数前后。
 
 ## 登录
 

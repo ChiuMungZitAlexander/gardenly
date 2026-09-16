@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/admin", "crates/content", "crates/engine", "crates/server"]
+members = ["crates/admin", "crates/content", "crates/engine", "crates/server", "crates/sim"]
 
 [workspace.package]
 edition = "2024"
@@ -11,6 +11,7 @@ publish = false
 content = { path = "crates/content" }
 engine = { path = "crates/engine" }
 server = { path = "crates/server" }
+sim = { path = "crates/sim" }
 
 anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["ws"] }
