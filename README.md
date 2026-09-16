@@ -13,6 +13,7 @@
 | `crates/sim` | `garden-sim` 数值模拟：两种玩家直接用 engine 玩几十天，和节奏目标比 |
 | `crates/bot` | `garden-bot` 机器人：像玩家一样通过 WebSocket 玩，做端到端测试 |
 | `migrations/` | 数据库表结构 |
+| `Dockerfile` | 服务端镜像，部署到 Railway 用 |
 | `content/flowers/*.yaml` | 每朵花一个文件 |
 | `content/rules.yaml` | 全局数值、每级经验、地价 |
 
@@ -211,3 +212,49 @@ cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810 --until al
 docker compose down -v && docker compose up -d db   # 用 docker compose 起的库
 cargo run -p garden-admin -- import                 # 重新导入花和数值
 ```
+
+## 部署到 Railway
+
+仓库根目录的 `Dockerfile` 构建服务端镜像，里面有 `server`、`garden-admin` 和 `content/`。
+Railway 看到 Dockerfile 就用它构建，main 每次更新都会自动重新部署；服务端启动时自动建表。
+
+第一次部署：
+
+1. 在 Railway 项目里从 GitHub 导入 gardenly，再点「+ New」加一个 PostgreSQL。不需要 Redis。
+2. 在 gardenly 服务的 Variables 里加下面这些（可以用「RAW Editor」一次贴进去）。**不要设 `DEV_TOOLS`。**
+
+   | 变量 | 值 | 为什么 |
+   |---|---|---|
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` | 走 Railway 内网连库；`Postgres` 是数据库服务的名字，改过名字这里也要改 |
+   | `PORT` | `8080` | |
+   | `CLIENT_IP_SOURCE` | `XRealIp` | Railway 的代理把玩家的 IP 放在 `X-Real-IP` 里；不设的话所有人共用一个按 IP 的发码限额 |
+   | `REGISTRATION_OPEN` | `false` | 还没接短信服务，验证码只打在日志里，先只让测试账号登录 |
+   | `RUST_LOG` | `info` | |
+
+3. 在 Settings 里把 Healthcheck Path 填成 `/healthz`；在 Networking 里点「Generate Domain」，端口填 8080。
+4. 部署好以后导入花和数值、建测试账号。用 Railway 命令行在线上的容器里跑 garden-admin，
+   用的是镜像里的 `content/`，也就是这次部署的版本：
+
+   ```bash
+   brew install railway
+   railway login
+   railway link                                      # 在仓库目录里选这个项目和 gardenly 服务
+   railway ssh -- garden-admin import --dry-run
+   railway ssh -- garden-admin import
+   railway ssh -- garden-admin test-account --phone "+1 555 010 0100" --code 246810
+   ```
+
+5. 检查线上：
+
+   ```bash
+   curl https://<域名>/healthz
+   cargo run --release -p bot -- --server https://<域名> --phone "+1 555 010 0100" --code 246810 --until visit
+   ```
+
+   `--until visit` 只上线一次，种满、浇完水就停，不快进时间，线上不用开开发工具。
+
+之后改了花和数值，等 Railway 部署完，再跑一次 `railway ssh -- garden-admin import --dry-run` 和 `import`。
+
+- 线上有了玩家数据以后，`migrations/0001_init.sql` 就不能再改了，改表结构只能加新的迁移文件。
+- Railway 的 Postgres 默认只能从内网连。想从 Mac 上直接连库，在 Postgres 服务的 Settings → Networking 里打开
+  Public Access，用它的 `DATABASE_PUBLIC_URL`（走公网的流量要收费）。

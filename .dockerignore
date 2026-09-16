@@ -1,0 +1,8 @@
+# 只把构建要用的东西送进 Docker；.env 里可能有密码，绝不能进镜像
+target
+.git
+.github
+.env
+docs
+*.md
+!README.md
