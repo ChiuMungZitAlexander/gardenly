@@ -1,0 +1,7 @@
+{
+  /* 基础配置由 Cocos Creator 生成在 temp/ 里，第一次用编辑器打开工程后才有 */
+  "extends": "./temp/tsconfig.cocos.json",
+  "compilerOptions": {
+    "strict": true
+  }
+}

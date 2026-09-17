@@ -1,0 +1,9 @@
+# Cocos Creator 自动生成的目录，不进仓库
+library/
+temp/
+local/
+build/
+profiles/
+native/
+node_modules/
+.DS_Store
