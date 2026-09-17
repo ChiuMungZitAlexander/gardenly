@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use server::auth::AuthSettings;
 use server::clock::{ShiftedClock, SystemClock};
-use server::{AppState, Config, MIGRATOR, app, dev, live, phone};
+use server::{AppState, Config, CorsOrigins, MIGRATOR, app, dev, live, phone};
 use sqlx::postgres::PgPoolOptions;
 use tracing_subscriber::EnvFilter;
 
@@ -33,6 +33,9 @@ async fn main() -> anyhow::Result<()> {
     if config.dev_tools {
         tracing::warn!("开发工具开着：谁都能让服务端时间快进，正式环境不要开");
     }
+    if config.cors_origins != CorsOrigins::None {
+        tracing::info!(origins = ?config.cors_origins, "这些网址上的网页可以访问接口");
+    }
     if offset > 0 {
         tracing::warn!(offset_ms = offset, "服务端时间比真实时间快（开发时快进过）");
     }
@@ -45,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
             ..AuthSettings::default()
         }),
         client_ip: config.client_ip.clone(),
+        cors: config.cors_origins.clone(),
         ..AppState::new(db.clone())
     };
     state

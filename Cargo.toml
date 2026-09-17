@@ -42,6 +42,7 @@ time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 # 和 axum 用的版本一致，不重复编译
 tokio-tungstenite = "0.29.0"
+tower-http = { version = "0.7.1", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

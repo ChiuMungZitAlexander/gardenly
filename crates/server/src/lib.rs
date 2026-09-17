@@ -5,6 +5,7 @@
 //! 手机号加短信验证码登录（[`auth`]，接口在 [`api`]），
 //! 正在用的配置和它的热更新（[`live`]），
 //! 以及玩家连上来玩的 WebSocket 会话（[`ws`]，每个操作见 [`game`]，开发用的快进见 [`dev`]）。
+//! 网页版客户端从别的网址来访问接口时要过跨域检查，见 [`CorsOrigins`]。
 
 pub mod api;
 pub mod auth;
@@ -20,12 +21,15 @@ pub mod sms;
 pub mod ws;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::anyhow;
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::{Json, Router, extract::State, routing::get};
 use axum_client_ip::ClientIpSource;
 use serde::Serialize;
 use sqlx::PgPool;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::auth::AuthSettings;
 use crate::clock::{Clock, ShiftedClock, SystemClock};
@@ -49,6 +53,8 @@ pub struct Config {
     pub registration_open: bool,
     /// 开发工具（时间快进）；正式环境不要开
     pub dev_tools: bool,
+    /// 哪些网址上的网页可以访问接口
+    pub cors_origins: CorsOrigins,
 }
 
 impl Config {
@@ -63,6 +69,7 @@ impl Config {
             sms_per_day: env_or("SMS_PER_DAY", defaults.per_day)?,
             registration_open: env_or("REGISTRATION_OPEN", defaults.registration_open)?,
             dev_tools: env_or("DEV_TOOLS", false)?,
+            cors_origins: env_or("CORS_ORIGINS", CorsOrigins::None)?,
         })
     }
 }
@@ -81,6 +88,77 @@ where
     }
 }
 
+/// 哪些网址（来源）上的网页可以访问 `/api`。
+///
+/// 浏览器不让网页随便访问别的网址上的接口，除非那边的服务端点头。网页版客户端和服务端
+/// 不在同一个网址时（比如 Cocos 编辑器的预览在 `http://localhost:7456`），就要把客户端的
+/// 网址写进 `CORS_ORIGINS`。默认谁也不放行：这样别的网站没法借玩家的浏览器来刷验证码短信。
+/// 小游戏和原生客户端不是网页，不受这个限制；WebSocket 也不受限制。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CorsOrigins {
+    /// 都不放行
+    #[default]
+    None,
+    /// 都放行，`CORS_ORIGINS=*`
+    Any,
+    /// 只放行这几个，比如 `CORS_ORIGINS=http://localhost:7456,https://play.example.com`
+    List(Vec<HeaderValue>),
+}
+
+impl std::str::FromStr for CorsOrigins {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Ok(Self::None);
+        }
+        if s == "*" {
+            return Ok(Self::Any);
+        }
+        s.split(',')
+            .map(|origin| {
+                let origin = origin.trim();
+                let rest = origin
+                    .strip_prefix("http://")
+                    .or_else(|| origin.strip_prefix("https://"))
+                    .ok_or_else(|| format!("{origin:?} must start with http:// or https://"))?;
+                if rest.is_empty() || rest.contains('/') {
+                    return Err(format!(
+                        "{origin:?} must be just scheme, host and port, with no path or trailing slash"
+                    ));
+                }
+                HeaderValue::from_str(origin).map_err(|e| format!("{origin:?}: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self::List)
+    }
+}
+
+impl CorsOrigins {
+    /// 加在 `/api` 上的跨域设置；都不放行时为 None
+    fn layer(&self) -> Option<CorsLayer> {
+        let origins = match self {
+            Self::None => return None,
+            Self::Any => AllowOrigin::any(),
+            Self::List(list) => AllowOrigin::list(list.iter().cloned()),
+        };
+        Some(
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([
+                    header::CONTENT_TYPE,
+                    header::AUTHORIZATION,
+                    header::IF_NONE_MATCH,
+                ])
+                .expose_headers([header::ETAG])
+                // 浏览器一小时内不用再问
+                .max_age(Duration::from_secs(3600)),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
@@ -94,6 +172,8 @@ pub struct AppState {
     pub sessions: Sessions,
     /// 打开开发工具时是 `clock` 本身，用来快进；没打开时为 None
     pub dev_clock: Option<Arc<ShiftedClock>>,
+    /// 哪些网址上的网页可以访问接口
+    pub cors: CorsOrigins,
 }
 
 impl AppState {
@@ -108,16 +188,21 @@ impl AppState {
             auth: Arc::new(AuthSettings::default()),
             client_ip: ClientIpSource::ConnectInfo,
             dev_clock: None,
+            cors: CorsOrigins::None,
         }
     }
 }
 
 pub fn app(state: AppState) -> Router {
     let client_ip = state.client_ip.clone();
+    let api = match state.cors.layer() {
+        Some(cors) => api::routes().layer(cors),
+        None => api::routes(),
+    };
     Router::new()
         .route("/healthz", get(healthz))
         .route("/ws", get(ws::handler))
-        .merge(api::routes())
+        .merge(api)
         .layer(client_ip.into_extension())
         .with_state(state)
 }
