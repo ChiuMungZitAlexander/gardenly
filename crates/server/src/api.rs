@@ -6,7 +6,7 @@
 //! POST /api/login     {"phone": "+852 9123 4567", "code": "123456"} 登录，没有账号就注册
 //! GET  /api/me        Authorization: Bearer <token>                 我的账号
 //! POST /api/logout    Authorization: Bearer <token>                 退出登录
-//! GET  /api/config                                                  花、全局数值、每级经验、地价
+//! GET  /api/config                                                  花、花瓶、全局数值、每级经验、地价
 //! ```
 
 use axum::extract::rejection::JsonRejection;
@@ -19,7 +19,7 @@ use axum::{Json, Router};
 use axum_client_ip::ClientIp;
 use std::collections::BTreeMap;
 
-use engine::{Flower, Rules};
+use engine::{Flower, Rules, Vase};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -49,6 +49,8 @@ struct ConfigView<'a> {
     plot_costs: &'a BTreeMap<usize, i64>,
     /// 全部的花，包括还没上线和已经下架的，客户端按时间自己判断
     flowers: &'a [Flower],
+    /// 全部的花瓶
+    vases: &'a [Vase],
 }
 
 /// `GET /api/config`：整套配置。带 ETag，配置没变时客户端可以用缓存（304）
@@ -73,6 +75,7 @@ async fn config(State(state): State<AppState>, headers: HeaderMap) -> Response {
         level_xp: c.level_xp(),
         plot_costs: c.plot_costs(),
         flowers: c.flowers(),
+        vases: c.vases(),
     };
     ([(header::ETAG, etag)], Json(view)).into_response()
 }

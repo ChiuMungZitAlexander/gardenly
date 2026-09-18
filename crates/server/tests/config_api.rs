@@ -33,8 +33,17 @@ async fn config_lists_everything_the_client_needs(db: PgPool) {
         config.config.flowers().len()
     );
     let daisy = &body["flowers"][0];
-    assert_eq!(daisy["id"], "daisy");
+    assert_eq!(daisy["id"], "daisy_white");
     assert_eq!(daisy["grade"], "ding");
+    assert!(daisy["value"].as_i64().unwrap() > 0);
+    let vases = body["vases"].as_array().unwrap();
+    assert_eq!(vases.len(), config.config.vases().len());
+    assert_eq!(vases[0]["id"], "clay");
+    assert_eq!(vases[0]["slots"][0][0], "daisy_white");
+    assert_eq!(
+        body["rules"]["market_slot_costs"].as_array().unwrap().len(),
+        4
+    );
     assert_eq!(body["rules"]["water_max"], config.config.rules().water_max);
     assert_eq!(
         body["level_xp"].as_array().unwrap().len(),

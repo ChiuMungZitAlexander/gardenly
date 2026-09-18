@@ -1,4 +1,4 @@
-//! WebSocket 游戏会话：连接、每个操作、存档、限频、踢人、版本和配置变化。
+//! WebSocket 游戏会话：连接、每个操作、存档、推送、限频、踢人、版本和配置变化。
 
 mod common;
 
@@ -38,10 +38,23 @@ async fn the_first_connection_starts_a_new_garden(db: PgPool) {
     assert_eq!(state["plots"].as_array().unwrap().len(), r.start_plots);
     assert_eq!(state["plots"][0], json!({ "stage": "empty" }));
     assert_eq!(state["next_plot"]["number"], r.start_plots + 1);
-    // 三个订单位开局就有订单
+    // 三个订单位开局就有订单，要的都是陶土瓶的花艺
     for slot in state["orders"].as_array().unwrap() {
         assert_eq!(slot["state"], "open", "{slot}");
+        assert_eq!(slot["items"][0]["arrangement"]["vase_id"], "clay");
     }
+    // 花瓶只有送的那个（不用记），花艺库存是空的，市场位都空着
+    assert_eq!(state["vases"], json!([]));
+    assert_eq!(state["arrangements"], json!([]));
+    let empty = json!({ "state": "empty" });
+    assert_eq!(
+        state["market"],
+        Value::Array(vec![empty; r.market_start_slots])
+    );
+    assert_eq!(
+        state["next_market_slot"],
+        json!({ "number": r.market_start_slots + 1, "cost": r.market_slot_costs[0] })
+    );
     let players: i64 = sqlx::query_scalar("SELECT count(*) FROM players")
         .fetch_one(&s.db)
         .await
@@ -55,7 +68,7 @@ async fn plant_water_and_harvest(db: PgPool) {
     let r = rules(&s);
 
     let reply = c
-        .ok(json!({ "op": "plant", "plot": 0, "flower_id": "daisy" }))
+        .ok(json!({ "op": "plant", "plot": 0, "flower_id": "daisy_white" }))
         .await;
     assert_eq!(reply["state"]["plots"][0]["stage"], "planted");
     let reply = c.ok(json!({ "op": "water", "plot": 0 })).await;
@@ -71,15 +84,16 @@ async fn plant_water_and_harvest(db: PgPool) {
 
     s.advance(ready_at - NOW);
     let reply = c.ok(json!({ "op": "harvest", "plot": 0 })).await;
-    assert_eq!(reply["result"]["qty"], 1);
+    assert_eq!(reply["result"]["qty"], 2);
     assert_eq!(reply["state"]["plots"][0]["stage"], "empty");
-    assert_eq!(reply["state"]["flowers"]["daisy"]["stock"], 1);
+    assert_eq!(reply["state"]["flowers"]["daisy_white"]["stock"], 2);
+    assert_eq!(reply["state"]["flowers"]["daisy_white"]["level"], 1);
 
     // 存档在库里：重新连上还是这样
     let token = s.token(PHONE).await;
     let mut again = Client::connect(addr, &token, VERSION).await;
     let hello = again.push("hello").await;
-    assert_eq!(hello["state"]["flowers"]["daisy"]["stock"], 1);
+    assert_eq!(hello["state"]["flowers"]["daisy_white"]["stock"], 2);
 
     let log: Vec<(String, Value)> =
         sqlx::query_as("SELECT action, result FROM action_log ORDER BY id")
@@ -117,7 +131,7 @@ async fn orders_come_back_after_the_cooldown(db: PgPool) {
 
 /// 浇水，返回什么时候熟
 async fn plant_and_water(c: &mut Client, plot: usize) -> i64 {
-    c.ok(json!({ "op": "plant", "plot": plot, "flower_id": "daisy" }))
+    c.ok(json!({ "op": "plant", "plot": plot, "flower_id": "daisy_white" }))
         .await;
     let reply = c.ok(json!({ "op": "water", "plot": plot })).await;
     let p = &reply["state"]["plots"][plot];
@@ -198,15 +212,300 @@ async fn dev_tools_are_off_unless_turned_on(db: PgPool) {
     assert_eq!(reply["server_now"], NOW);
 }
 
-/// 和 start 一样，只是打开了开发工具
+/// 和 start 一样，只是打开了开发工具（也就不限频了）
 async fn start_with_dev_tools(db: PgPool) -> (Server, Client) {
+    let (s, _, c, _) = start_unlimited(db).await;
+    (s, c)
+}
+
+async fn start_unlimited(db: PgPool) -> (Server, std::net::SocketAddr, Client, Value) {
     let s = Server::with_dev_tools(db);
     s.import_content().await;
     let addr = s.serve().await;
     let token = s.token(PHONE).await;
     let mut c = Client::connect(addr, &token, VERSION).await;
-    c.push("hello").await;
-    (s, c)
+    let hello = c.push("hello").await;
+    (s, addr, c, hello)
+}
+
+/// 陶土瓶里新玩家就能插的花艺
+const PLAIN: [&str; 3] = ["daisy_white", "pansy_purple", "sunflower_gold"];
+
+/// 在第 0 块地上反复种、浇、等熟、收，直到仓库里这种花至少有 qty 朵
+async fn stock_up(s: &Server, c: &mut Client, flower_id: &str, qty: i64) {
+    loop {
+        c.ok(json!({ "op": "plant", "plot": 0, "flower_id": flower_id }))
+            .await;
+        let reply = c.ok(json!({ "op": "water", "plot": 0 })).await;
+        let p = &reply["state"]["plots"][0];
+        let ready_at = p["watered_at"].as_i64().unwrap() + p["grow_ms"].as_i64().unwrap();
+        s.advance(ready_at - reply["server_now"].as_i64().unwrap());
+        let reply = c.ok(json!({ "op": "harvest", "plot": 0 })).await;
+        if reply["state"]["flowers"][flower_id]["stock"]
+            .as_i64()
+            .unwrap()
+            >= qty
+        {
+            return;
+        }
+    }
+}
+
+/// 插出 qty 个最普通的花艺，返回最后一次回复
+async fn arrange_plain(s: &Server, c: &mut Client, qty: i64) -> Value {
+    for flower_id in PLAIN {
+        stock_up(s, c, flower_id, qty).await;
+    }
+    c.ok(json!({ "op": "arrange", "vase_id": "clay", "flowers": PLAIN, "qty": qty }))
+        .await
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn a_group_of_arrangements_sells_on_the_market(db: PgPool) {
+    let (s, mut c) = start_with_dev_tools(db).await;
+    let config = s.live.get().config.clone().unwrap().config.clone();
+    let r = config.rules().clone();
+    let plain = engine::Arrangement::new("clay", PLAIN);
+    let price = config.group_price(&plain).unwrap();
+
+    let reply = arrange_plain(&s, &mut c, r.market_group_size).await;
+    assert_eq!(
+        reply["state"]["arrangements"],
+        json!([{ "vase_id": "clay", "flowers": PLAIN, "qty": r.market_group_size }])
+    );
+    for flower_id in PLAIN {
+        let stock = reply["state"]["flowers"][flower_id]["stock"]
+            .as_i64()
+            .unwrap();
+        assert!(stock < 2, "{flower_id}: {stock} left");
+    }
+
+    let list = json!({ "op": "market_list", "slot": 0, "vase_id": "clay", "flowers": PLAIN });
+    let reply = c.ok(list.clone()).await;
+    let listed_at = reply["server_now"].as_i64().unwrap();
+    let ready_at = listed_at + r.market_sale_seconds * 1000;
+    assert_eq!(reply["result"], json!({ "price": price }));
+    assert_eq!(reply["state"]["arrangements"], json!([]));
+    assert_eq!(
+        reply["state"]["market"][0],
+        json!({
+            "state": "listed",
+            "arrangement": { "vase_id": "clay", "flowers": PLAIN },
+            "qty": r.market_group_size,
+            "price": price,
+            "listed_at": listed_at,
+            "ready_at": ready_at,
+        })
+    );
+    let coins = reply["state"]["coins"].as_i64().unwrap();
+
+    // 位子占着，也还没卖出
+    assert_eq!(c.call(list).await["code"], "market_slot_busy");
+    let early = c.call(json!({ "op": "market_collect", "slot": 0 })).await;
+    assert_eq!(early["code"], "not_sold_yet");
+    assert_eq!(early["msg"], "还没卖出");
+
+    // 卖出时推一条，要玩家自己来收
+    s.advance(r.market_sale_seconds * 1000);
+    let push = c.push("market_sold").await;
+    assert_eq!(push["slots"], json!([0]));
+    assert_eq!(push["server_now"], ready_at);
+    assert!(push.get("state").is_none(), "存档没变，不用带状态");
+    let late = c.call(json!({ "op": "market_cancel", "slot": 0 })).await;
+    assert_eq!(late["code"], "already_sold");
+
+    let reply = c.ok(json!({ "op": "market_collect", "slot": 0 })).await;
+    assert_eq!(reply["result"]["coins"], price);
+    assert_eq!(reply["state"]["coins"], coins + price);
+    assert_eq!(reply["state"]["market"][0], json!({ "state": "empty" }));
+
+    // 只推一次
+    s.advance(3_600_000);
+    c.ok(json!({ "op": "sync" })).await;
+    assert_eq!(pushes_named(&c, "market_sold"), Vec::<Value>::new());
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn taking_a_group_off_the_market_wastes_it(db: PgPool) {
+    let (s, mut c) = start_with_dev_tools(db).await;
+    let r = rules(&s);
+    arrange_plain(&s, &mut c, r.market_group_size).await;
+    let reply = c
+        .ok(json!({ "op": "market_list", "slot": 1, "vase_id": "clay", "flowers": PLAIN }))
+        .await;
+    let coins = reply["state"]["coins"].clone();
+
+    s.advance(r.market_sale_seconds * 1000 - 1);
+    let reply = c.ok(json!({ "op": "market_cancel", "slot": 1 })).await;
+    assert_eq!(reply["state"]["market"][1], json!({ "state": "empty" }));
+    assert_eq!(reply["state"]["arrangements"], json!([]));
+    assert_eq!(reply["state"]["coins"], coins);
+
+    // 存档在库里：重新读还是空的
+    let reply = c.ok(json!({ "op": "sync" })).await;
+    assert_eq!(reply["state"]["market"][1], json!({ "state": "empty" }));
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn an_order_is_filled_with_arrangements(db: PgPool) {
+    let (s, _, mut c, hello) = start_unlimited(db).await;
+
+    // 新玩家只能种三种花，订单要的只会是最普通的那种花艺
+    let order = hello["state"]["orders"][0].clone();
+    assert_eq!(order["items"].as_array().unwrap().len(), 1, "{order}");
+    assert_eq!(order["items"][0]["arrangement"]["flowers"], json!(PLAIN));
+    let qty = order["items"][0]["qty"].as_i64().unwrap();
+
+    // 手里只有花、还没插成花艺时交不了
+    for flower_id in PLAIN {
+        stock_up(&s, &mut c, flower_id, qty).await;
+    }
+    let early = c.call(json!({ "op": "order_complete", "slot": 0 })).await;
+    assert_eq!(early["code"], "not_enough_arrangements");
+
+    let reply = c
+        .ok(json!({ "op": "arrange", "vase_id": "clay", "flowers": PLAIN, "qty": qty }))
+        .await;
+    let before = reply["state"].clone();
+    let reply = c.ok(json!({ "op": "order_complete", "slot": 0 })).await;
+    assert_eq!(reply["result"], order["reward"]);
+    assert_eq!(reply["state"]["arrangements"], json!([]));
+    assert_eq!(
+        reply["state"]["flower_coins"].as_i64().unwrap(),
+        before["flower_coins"].as_i64().unwrap()
+            + order["reward"]["flower_coins"].as_i64().unwrap()
+    );
+    assert_eq!(
+        reply["state"]["coins"].as_i64().unwrap(),
+        before["coins"].as_i64().unwrap() + order["reward"]["coins"].as_i64().unwrap()
+    );
+    assert_eq!(reply["state"]["orders"][0]["state"], "cooling");
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn vases_levels_and_market_slots_have_to_be_earned(db: PgPool) {
+    let (_, mut c) = start_with_dev_tools(db).await;
+    for (op, code) in [
+        (
+            json!({ "op": "unlock_vase", "vase_id": "celadon" }),
+            "vase_locked",
+        ),
+        (
+            json!({ "op": "unlock_vase", "vase_id": "clay" }),
+            "vase_already_owned",
+        ),
+        (
+            json!({ "op": "unlock_vase", "vase_id": "nope" }),
+            "unknown_vase",
+        ),
+        (
+            json!({ "op": "plant", "plot": 0, "flower_id": "tulip_red" }),
+            "flower_needs_vase",
+        ),
+        (
+            json!({ "op": "arrange", "vase_id": "clay", "flowers": PLAIN, "qty": 1 }),
+            "not_enough_stock",
+        ),
+        (
+            json!({ "op": "arrange", "vase_id": "clay", "flowers": PLAIN, "qty": 0 }),
+            "bad_quantity",
+        ),
+        (
+            json!({ "op": "arrange", "vase_id": "clay",
+                    "flowers": ["pansy_purple", "daisy_white", "sunflower_gold"], "qty": 1 }),
+            "wrong_flower_for_slot",
+        ),
+        (
+            json!({ "op": "market_list", "slot": 0, "vase_id": "clay", "flowers": PLAIN }),
+            "not_enough_arrangements",
+        ),
+        (
+            json!({ "op": "market_collect", "slot": 0 }),
+            "market_slot_empty",
+        ),
+        (
+            json!({ "op": "market_cancel", "slot": 7 }),
+            "no_such_market_slot",
+        ),
+        (json!({ "op": "buy_market_slot" }), "not_enough_coins"),
+        (
+            json!({ "op": "level_up", "flower_id": "daisy_white" }),
+            "upgrades_locked",
+        ),
+    ] {
+        let reply = c.call(op.clone()).await;
+        assert_eq!(reply["ok"], false, "{op}");
+        assert_eq!(reply["code"], code, "{op}");
+        assert!(reply["state"]["market"].is_array());
+    }
+}
+
+#[sqlx::test(migrator = "server::MIGRATOR")]
+async fn bought_things_are_saved(db: PgPool) {
+    let (s, addr, mut c, _) = start_unlimited(db).await;
+    // 直接改库，给够金币、花币和等级
+    sqlx::query("UPDATE players SET coins = 100000, flower_coins = 100000, level = 20")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO player_flowers (account_id, flower_id, essence)
+         SELECT account_id, 'daisy_white', 100000 FROM players",
+    )
+    .execute(&s.db)
+    .await
+    .unwrap();
+
+    let reply = c
+        .ok(json!({ "op": "unlock_vase", "vase_id": "celadon" }))
+        .await;
+    assert_eq!(reply["state"]["vases"], json!(["celadon"]));
+    let reply = c.ok(json!({ "op": "buy_market_slot" })).await;
+    let r = rules(&s);
+    assert_eq!(
+        reply["state"]["market"].as_array().unwrap().len(),
+        r.market_start_slots + 1
+    );
+    assert_eq!(
+        reply["state"]["next_market_slot"]["cost"],
+        r.market_slot_costs[1]
+    );
+    assert_eq!(reply["state"]["coins"], 100_000 - r.market_slot_costs[0]);
+    // 青瓷瓶的花现在能种了
+    c.ok(json!({ "op": "plant", "plot": 0, "flower_id": "tulip_red" }))
+        .await;
+
+    // 花升级：前面几级没有星，升到第一个得星的等级时开一个 buff 位
+    let first_star = r.flower_star_levels[0];
+    let mut last = Value::Null;
+    for level in 2..=first_star {
+        last = c
+            .ok(json!({ "op": "level_up", "flower_id": "daisy_white" }))
+            .await;
+        assert_eq!(last["result"]["level"], level);
+        assert_eq!(
+            last["result"]["buff"].is_null(),
+            level < first_star,
+            "{level}"
+        );
+    }
+    let daisy = &last["state"]["flowers"]["daisy_white"];
+    assert_eq!(daisy["level"], first_star);
+    assert_eq!(daisy["buffs"].as_array().unwrap().len(), 1);
+
+    s.advance(MINUTE);
+    let token = s.token(PHONE).await;
+    let mut again = Client::connect(addr, &token, VERSION).await;
+    let hello = again.push("hello").await;
+    assert_eq!(hello["state"]["vases"], json!(["celadon"]));
+    assert_eq!(
+        hello["state"]["flowers"]["daisy_white"]["level"],
+        first_star
+    );
+    assert_eq!(
+        hello["state"]["market"].as_array().unwrap().len(),
+        r.market_start_slots + 1
+    );
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
@@ -263,7 +562,7 @@ async fn game_rule_errors_come_back_with_the_state(db: PgPool) {
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["code"], "no_such_plot");
     assert!(reply["state"]["plots"].is_array());
-    let reply = c.call(json!({ "op": "buy_plot" })).await;
+    let reply = c.call(json!({ "op": "buy_market_slot" })).await;
     assert_eq!(reply["code"], "not_enough_coins");
 }
 
@@ -275,9 +574,16 @@ async fn requests_it_cannot_read_get_bad_request(db: PgPool) {
     let reply = c.call(json!({ "op": "water" })).await;
     assert_eq!(reply["code"], "bad_request", "missing plot");
     let reply = c
-        .call(json!({ "op": "plant", "plot": 0, "flower": "daisy", "flower_id": "daisy" }))
+        .call(json!({ "op": "plant", "plot": 0, "flower": "daisy_white", "flower_id": "daisy_white" }))
         .await;
     assert_eq!(reply["code"], "bad_request", "unknown field");
+    let reply = c
+        .call(json!({ "op": "arrange", "vase_id": "clay", "flowers": ["daisy_white", "pansy_purple"], "qty": 1 }))
+        .await;
+    assert_eq!(
+        reply["code"], "bad_request",
+        "an arrangement has three flowers"
+    );
 
     c.send_raw(r#"{"op": "sync"}"#).await;
     let reply = c.recv().await.unwrap();
@@ -421,6 +727,7 @@ async fn online_players_hear_about_a_new_config(db: PgPool) {
     let changed = engine::Config::new(
         rules,
         current.flowers().to_vec(),
+        current.vases().to_vec(),
         current.level_xp().to_vec(),
         current.plot_costs().clone(),
     )

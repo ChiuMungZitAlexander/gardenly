@@ -4,7 +4,7 @@
 //! garden-admin check                    只校验 content/，不连数据库
 //! garden-admin import --dry-run         校验并和数据库对比，不写
 //! garden-admin import                   写入数据库，配置版本加一
-//! garden-admin import --allow-change    改已有的花时要加这个
+//! garden-admin import --allow-change    改已有的花或花瓶时要加这个
 //! garden-admin test-account --phone "+1 555 010 0100" --code 246810 [--nickname 测试一号]
 //!                                       建测试账号：不发短信，用固定验证码登录
 //! garden-admin min-client-version       看最低客户端版本
@@ -34,13 +34,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// 只校验花和全局数值，不连数据库
+    /// 只校验花、花瓶和全局数值，不连数据库
     Check {
         /// content 目录
         #[arg(long, default_value = "content")]
         content: PathBuf,
     },
-    /// 校验后把花和全局数值导入数据库
+    /// 校验后把花、花瓶和全局数值导入数据库
     Import {
         /// content 目录
         #[arg(long, default_value = "content")]
@@ -48,7 +48,7 @@ enum Command {
         /// 只和数据库对比，不写
         #[arg(long)]
         dry_run: bool,
-        /// 允许改已有的花
+        /// 允许改已有的花和花瓶
         #[arg(long)]
         allow_change: bool,
     },
@@ -90,9 +90,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             };
             println!(
-                "content 没问题：{} 种花，最多 {} 块地，最高 {} 级。",
+                "content 没问题：{} 种花，{} 个花瓶，最多 {} 块地、{} 个市场位，最高 {} 级。",
                 config.flowers().len(),
+                config.vases().len(),
                 config.rules().max_plots,
+                config.market_max_slots(),
                 config.level_xp().len() + 1
             );
             Ok(ExitCode::SUCCESS)
@@ -188,24 +190,34 @@ fn load_content(dir: &Path) -> Option<engine::Config> {
 /// 这次导入和库里相比的变化，一行一条
 fn describe(plan: &ImportPlan) -> Vec<String> {
     let mut lines = Vec::new();
-    if !plan.added.is_empty() {
-        lines.push(format!(
-            "新增的花（{}）：{}",
-            plan.added.len(),
-            plan.added.join(", ")
-        ));
-    }
-    if !plan.changed.is_empty() {
-        lines.push(format!("改了的花（{}）：", plan.changed.len()));
-        for c in &plan.changed {
-            lines.push(format!("  {}：{}", c.id, c.fields.join(", ")));
+    for (what, added, changed, not_in_files) in [
+        ("花", &plan.added, &plan.changed, &plan.not_in_files),
+        (
+            "花瓶",
+            &plan.vases_added,
+            &plan.vases_changed,
+            &plan.vases_not_in_files,
+        ),
+    ] {
+        if !added.is_empty() {
+            lines.push(format!(
+                "新增的{what}（{}）：{}",
+                added.len(),
+                added.join(", ")
+            ));
         }
-    }
-    if !plan.not_in_files.is_empty() {
-        lines.push(format!(
-            "库里有、文件里没有的花（不会删除）：{}",
-            plan.not_in_files.join(", ")
-        ));
+        if !changed.is_empty() {
+            lines.push(format!("改了的{what}（{}）：", changed.len()));
+            for c in changed {
+                lines.push(format!("  {}：{}", c.id, c.fields.join(", ")));
+            }
+        }
+        if !not_in_files.is_empty() {
+            lines.push(format!(
+                "库里有、文件里没有的{what}（不会删除）：{}",
+                not_in_files.join(", ")
+            ));
+        }
     }
     for (changed, what) in [
         (plan.rules_changed, "全局数值"),
@@ -230,7 +242,7 @@ fn outcome(result: &ImportResult) -> (String, ExitCode) {
             ExitCode::SUCCESS,
         ),
         ImportResult::NeedsAllowChange => (
-            "要改已有的花：确认没问题后加 --allow-change 再运行一次。这次没有写入数据库。"
+            "要改已有的花或花瓶：确认没问题后加 --allow-change 再运行一次。这次没有写入数据库。"
                 .to_owned(),
             ExitCode::FAILURE,
         ),
@@ -276,6 +288,12 @@ mod tests {
                 fields: vec!["grow_seconds".into(), "xp".into()],
             }],
             not_in_files: vec!["old".into()],
+            vases_added: vec!["jar".into()],
+            vases_changed: vec![FlowerChange {
+                id: "clay".into(),
+                fields: vec!["price_pct".into()],
+            }],
+            vases_not_in_files: vec!["urn".into()],
             rules_changed: true,
             level_xp_changed: false,
             plot_costs_changed: true,
@@ -287,6 +305,10 @@ mod tests {
                 "改了的花（1）：",
                 "  daisy：grow_seconds, xp",
                 "库里有、文件里没有的花（不会删除）：old",
+                "新增的花瓶（1）：jar",
+                "改了的花瓶（1）：",
+                "  clay：price_pct",
+                "库里有、文件里没有的花瓶（不会删除）：urn",
                 "全局数值：有变化",
                 "地价：有变化",
             ]

@@ -9,12 +9,14 @@
 //! ← {"push": "config_changed", "config_version": 3, "server_now": …, "state": {…}}
 //! ← {"push": "plot_ready", "plots": [2, 5], "server_now": …}
 //! ← {"push": "order_arrived", "slots": [1], "server_now": …, "state": {…}}
+//! ← {"push": "market_sold", "slots": [0], "server_now": …}
 //! ```
 //!
 //! 每个操作都返回完整状态，客户端直接替换。断线重连后先看 `hello` 里的状态，
 //! 不要自动重发没收到回复的操作，免得重复扣钱。
 //!
-//! 花熟了推 `plot_ready`（存档没变，所以不带状态），订单位冷却完补上新订单推 `order_arrived`。
+//! 花熟了推 `plot_ready`，市场上的一组卖出了推 `market_sold`（存档没变，所以都不带状态），
+//! 订单位冷却完补上新订单推 `order_arrived`。
 //! 同一件事只推一次；客户端收到状态时已经过了的时间点不再推。
 //!
 //! 设了 `DEV_TOOLS=true` 时还能发 `{"op": "dev_advance", "ms": 3600000}` 让服务端时间快进，见 [`crate::dev`]，
@@ -30,7 +32,7 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
-use engine::{Millis, OrderSlot, PlayerState, Plot};
+use engine::{MarketSlot, Millis, OrderSlot, PlayerState, Plot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -131,7 +133,7 @@ struct Session<'a> {
     refilled: Instant,
     /// 最后一次发给客户端的存档
     shown: Option<PlayerState>,
-    /// 这个时间点之前熟的花、到的订单，客户端都已经知道了
+    /// 这个时间点之前熟的花、到的订单、卖出的花艺，客户端都已经知道了
     told_until: Millis,
 }
 
@@ -321,15 +323,20 @@ impl Session<'_> {
         value
     }
 
-    /// 下一次要推送的时间：客户端还不知道的、最早熟的花或冷却完的订单位
+    /// 下一次要推送的时间：客户端还不知道的、最早熟的花、冷却完的订单位或卖出的一组花艺
     fn next_event(&self) -> Option<Millis> {
         let shown = self.shown.as_ref()?;
         let plots = shown.plots.iter().filter_map(Plot::ready_at);
         let orders = shown.orders.iter().filter_map(cooling_until);
-        plots.chain(orders).filter(|&at| at > self.told_until).min()
+        let market = shown.market.iter().filter_map(MarketSlot::ready_at);
+        plots
+            .chain(orders)
+            .chain(market)
+            .filter(|&at| at > self.told_until)
+            .min()
     }
 
-    /// 到点了：推熟了的花，补订单
+    /// 到点了：推熟了的花和卖出的花艺，补订单
     async fn on_timer(&mut self) -> anyhow::Result<()> {
         let now = self.state.clock.now();
         let Some(shown) = &self.shown else {
@@ -339,9 +346,16 @@ impl Session<'_> {
         let ready: Vec<usize> = (0..shown.plots.len())
             .filter(|&i| shown.plots[i].ready_at().is_some_and(due))
             .collect();
+        let sold: Vec<usize> = (0..shown.market.len())
+            .filter(|&i| shown.market[i].ready_at().is_some_and(due))
+            .collect();
         let orders_due = shown.orders.iter().filter_map(cooling_until).any(due);
         if !ready.is_empty() {
             let push = json!({ "push": "plot_ready", "plots": ready, "server_now": now });
+            self.send(push).await?;
+        }
+        if !sold.is_empty() {
+            let push = json!({ "push": "market_sold", "slots": sold, "server_now": now });
             self.send(push).await?;
         }
         if orders_due {

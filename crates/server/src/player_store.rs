@@ -1,15 +1,15 @@
-//! 玩家存档在数据库里的读写。存档分几张表放（见 `migrations/0001_init.sql`），
+//! 玩家存档在数据库里的读写。存档分几张表放（见 `migrations/` 里的表结构），
 //! 读出来就是 engine 的 [`PlayerState`]。
 //!
 //! 写的时候只写有变化的行：[`save`] 拿操作前后的两份状态对比，
 //! 一次普通操作通常只改一两行。调用方负责事务和加锁（见 [`lock`]）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, anyhow, bail};
 use engine::{
-    Buff, BuffType, Millis, ORDER_SLOTS, Order, OrderItem, OrderSlot, PendingReroll, PlayerFlower,
-    PlayerState, Plot, Reward, Water,
+    Arrangement, Buff, BuffType, MarketSlot, Millis, ORDER_SLOTS, Order, OrderItem, OrderSlot,
+    PendingReroll, PlayerFlower, PlayerState, Plot, Reward, Water,
 };
 use sqlx::PgConnection;
 use sqlx::types::Json;
@@ -86,8 +86,8 @@ pub async fn load(conn: &mut PgConnection, account_id: i64) -> Result<Option<Pla
         plots.push(row.into_plot().with_context(|| format!("plot {i}"))?);
     }
 
-    let flower_rows: Vec<(String, bool, i32, i64, i64)> = sqlx::query_as(
-        "SELECT flower_id, unlocked, harvested, essence, stock
+    let flower_rows: Vec<(String, bool, i32, i64, i64, i32)> = sqlx::query_as(
+        "SELECT flower_id, unlocked, harvested, essence, stock, level
          FROM player_flowers WHERE account_id = $1",
     )
     .bind(account_id)
@@ -95,12 +95,13 @@ pub async fn load(conn: &mut PgConnection, account_id: i64) -> Result<Option<Pla
     .await?;
     let mut flowers: BTreeMap<String, PlayerFlower> = flower_rows
         .into_iter()
-        .map(|(id, unlocked, harvested, essence, stock)| {
+        .map(|(id, unlocked, harvested, essence, stock, level)| {
             let pf = PlayerFlower {
                 unlocked,
                 harvested: harvested.into(),
                 essence,
                 stock,
+                level: level.into(),
                 buffs: Vec::new(),
             };
             (id, pf)
@@ -163,6 +164,46 @@ pub async fn load(conn: &mut PgConnection, account_id: i64) -> Result<Option<Pla
         .try_into()
         .map_err(|_| anyhow!("wrong number of order slots"))?;
 
+    let vases: Vec<String> =
+        sqlx::query_scalar("SELECT vase_id FROM player_vases WHERE account_id = $1")
+            .bind(account_id)
+            .fetch_all(&mut *conn)
+            .await?;
+    let vases: BTreeSet<String> = vases.into_iter().collect();
+
+    let arrangement_rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT vase_id, flower_1, flower_2, flower_3, qty
+         FROM player_arrangements WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let arrangements: BTreeMap<Arrangement, i64> = arrangement_rows
+        .into_iter()
+        .map(|(vase_id, a, b, c, qty)| {
+            let arrangement = Arrangement {
+                vase_id,
+                flowers: [a, b, c],
+            };
+            (arrangement, qty)
+        })
+        .collect();
+
+    let market_rows: Vec<MarketRow> = sqlx::query_as(
+        "SELECT slot, vase_id, flower_1, flower_2, flower_3, qty, price, listed_at, ready_at
+         FROM market_slots WHERE account_id = $1 ORDER BY slot",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut market = Vec::with_capacity(market_rows.len());
+    for (i, row) in market_rows.into_iter().enumerate() {
+        if usize::try_from(row.slot) != Ok(i) {
+            bail!("player {account_id}: market slot {i} is missing");
+        }
+        market.push(row.into_slot());
+    }
+
     Ok(Some(PlayerState {
         coins,
         flower_coins,
@@ -176,6 +217,9 @@ pub async fn load(conn: &mut PgConnection, account_id: i64) -> Result<Option<Pla
         flowers,
         pending_reroll,
         orders,
+        vases,
+        arrangements,
+        market,
     }))
 }
 
@@ -212,7 +256,7 @@ pub async fn save(
     write_rows(conn, account_id, Some(before), after).await
 }
 
-/// 写地块、花、星位、待选刷新和订单里有变化的行；`before` 为 None 时全部写
+/// 写地块、花、星位、待选刷新、订单、花瓶、花艺和市场位里有变化的行；`before` 为 None 时全部写
 async fn write_rows(
     conn: &mut PgConnection,
     account_id: i64,
@@ -235,11 +279,12 @@ async fn write_rows(
             continue;
         }
         sqlx::query(
-            "INSERT INTO player_flowers (account_id, flower_id, unlocked, harvested, essence, stock)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO player_flowers
+                 (account_id, flower_id, unlocked, harvested, essence, stock, level)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (account_id, flower_id) DO UPDATE
              SET unlocked = EXCLUDED.unlocked, harvested = EXCLUDED.harvested,
-                 essence = EXCLUDED.essence, stock = EXCLUDED.stock",
+                 essence = EXCLUDED.essence, stock = EXCLUDED.stock, level = EXCLUDED.level",
         )
         .bind(account_id)
         .bind(flower_id)
@@ -247,6 +292,7 @@ async fn write_rows(
         .bind(int(pf.harvested, "harvested")?)
         .bind(pf.essence)
         .bind(pf.stock)
+        .bind(int(pf.level, "level")?)
         .execute(&mut *conn)
         .await?;
 
@@ -315,6 +361,122 @@ async fn write_rows(
             write_order(conn, account_id, slot, order).await?;
         }
     }
+
+    for vase_id in &after.vases {
+        if before.is_some_and(|b| b.vases.contains(vase_id)) {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO player_vases (account_id, vase_id) VALUES ($1, $2)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(account_id)
+        .bind(vase_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+    if before.is_some_and(|b| b.vases.iter().any(|v| !after.vases.contains(v))) {
+        bail!("vases can only be added");
+    }
+
+    for (arrangement, &qty) in &after.arrangements {
+        if before.and_then(|b| b.arrangements.get(arrangement)) == Some(&qty) {
+            continue;
+        }
+        let [a, b, c] = &arrangement.flowers;
+        sqlx::query(
+            "INSERT INTO player_arrangements (account_id, vase_id, flower_1, flower_2, flower_3, qty)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (account_id, vase_id, flower_1, flower_2, flower_3) DO UPDATE
+             SET qty = EXCLUDED.qty",
+        )
+        .bind(account_id)
+        .bind(&arrangement.vase_id)
+        .bind(a)
+        .bind(b)
+        .bind(c)
+        .bind(qty)
+        .execute(&mut *conn)
+        .await?;
+    }
+    let used_up = before
+        .into_iter()
+        .flat_map(|b| b.arrangements.keys())
+        .filter(|a| !after.arrangements.contains_key(a));
+    for arrangement in used_up {
+        let [a, b, c] = &arrangement.flowers;
+        sqlx::query(
+            "DELETE FROM player_arrangements
+             WHERE account_id = $1 AND vase_id = $2
+               AND flower_1 = $3 AND flower_2 = $4 AND flower_3 = $5",
+        )
+        .bind(account_id)
+        .bind(&arrangement.vase_id)
+        .bind(a)
+        .bind(b)
+        .bind(c)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    if before.is_some_and(|b| b.market.len() > after.market.len()) {
+        bail!("market slots can only be added");
+    }
+    for (slot, listing) in after.market.iter().enumerate() {
+        if before.and_then(|b| b.market.get(slot)) != Some(listing) {
+            write_market_slot(conn, account_id, slot, listing).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn write_market_slot(
+    conn: &mut PgConnection,
+    account_id: i64,
+    slot: usize,
+    listing: &MarketSlot,
+) -> Result<()> {
+    let query = sqlx::query(
+        "INSERT INTO market_slots (account_id, slot, vase_id, flower_1, flower_2, flower_3,
+                                   qty, price, listed_at, ready_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (account_id, slot) DO UPDATE
+         SET vase_id = EXCLUDED.vase_id, flower_1 = EXCLUDED.flower_1,
+             flower_2 = EXCLUDED.flower_2, flower_3 = EXCLUDED.flower_3, qty = EXCLUDED.qty,
+             price = EXCLUDED.price, listed_at = EXCLUDED.listed_at, ready_at = EXCLUDED.ready_at",
+    )
+    .bind(account_id)
+    .bind(small(slot)?);
+    let query = match listing {
+        MarketSlot::Empty => query
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(None::<i32>)
+            .bind(None::<i64>)
+            .bind(None::<OffsetDateTime>)
+            .bind(None::<OffsetDateTime>),
+        MarketSlot::Listed {
+            arrangement,
+            qty,
+            price,
+            listed_at,
+            ready_at,
+        } => {
+            let [a, b, c] = &arrangement.flowers;
+            query
+                .bind(Some(arrangement.vase_id.as_str()))
+                .bind(Some(a.as_str()))
+                .bind(Some(b.as_str()))
+                .bind(Some(c.as_str()))
+                .bind(Some(int(*qty, "qty")?))
+                .bind(Some(*price))
+                .bind(Some(to_time(*listed_at)?))
+                .bind(Some(to_time(*ready_at)?))
+        }
+    };
+    query.execute(conn).await?;
     Ok(())
 }
 
@@ -427,6 +589,56 @@ impl PlotRow {
             },
             other => bail!("unknown plot stage {other:?}"),
         })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct MarketRow {
+    slot: i16,
+    vase_id: Option<String>,
+    flower_1: Option<String>,
+    flower_2: Option<String>,
+    flower_3: Option<String>,
+    qty: Option<i32>,
+    price: Option<i64>,
+    listed_at: Option<OffsetDateTime>,
+    ready_at: Option<OffsetDateTime>,
+}
+
+impl MarketRow {
+    /// 表上的约束保证这几列要么都有、要么都没有
+    fn into_slot(self) -> MarketSlot {
+        match (
+            self.vase_id,
+            self.flower_1,
+            self.flower_2,
+            self.flower_3,
+            self.qty,
+            self.price,
+            self.listed_at,
+            self.ready_at,
+        ) {
+            (
+                Some(vase_id),
+                Some(a),
+                Some(b),
+                Some(c),
+                Some(qty),
+                Some(price),
+                Some(listed_at),
+                Some(ready_at),
+            ) => MarketSlot::Listed {
+                arrangement: Arrangement {
+                    vase_id,
+                    flowers: [a, b, c],
+                },
+                qty: qty.into(),
+                price,
+                listed_at: to_millis(listed_at),
+                ready_at: to_millis(ready_at),
+            },
+            _ => MarketSlot::Empty,
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! 花和全局数值在数据库里的读写。只有 garden-admin 写；服务端启动和热更新时读。
+//! 花、花瓶和全局数值在数据库里的读写。只有 garden-admin 写；服务端启动和热更新时读。
 //!
 //! 导入在一个事务里完成：对比库里现有的配置，写入变化，配置版本加一，
 //! 再通过 `NOTIFY config_changed` 告诉在线的服务端重新加载。
@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow};
-use engine::{BuffValues, Config, Flower, Grade, Millis, Rules, StarCost};
+use engine::{
+    BuffValues, Config, Flower, Grade, LevelCost, Millis, Rules, VASE_OPTIONS, VASE_SLOTS, Vase,
+};
 use serde::Serialize;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
@@ -68,7 +70,15 @@ async fn load_with(conn: &mut PgConnection) -> Result<Option<StoredConfig>> {
         .map(FlowerRow::into_flower)
         .collect::<Result<Vec<_>>>()?;
 
-    let config = Config::new(rules, flowers, level_xp, plot_costs)
+    let rows: Vec<VaseRow> = sqlx::query_as("SELECT * FROM vases ORDER BY id")
+        .fetch_all(&mut *conn)
+        .await?;
+    let vases = rows
+        .into_iter()
+        .map(VaseRow::into_vase)
+        .collect::<Result<Vec<_>>>()?;
+
+    let config = Config::new(rules, flowers, vases, level_xp, plot_costs)
         .map_err(|e| anyhow!("the config in the database is not valid: {e}"))?;
     Ok(Some(StoredConfig { version, config }))
 }
@@ -82,11 +92,18 @@ pub struct ImportPlan {
     pub changed: Vec<FlowerChange>,
     /// 库里有、这次文件里没有的花；不会删除
     pub not_in_files: Vec<String>,
+    /// 新的花瓶
+    pub vases_added: Vec<String>,
+    /// 改了的花瓶，和改了哪些字段
+    pub vases_changed: Vec<FlowerChange>,
+    /// 库里有、这次文件里没有的花瓶；不会删除
+    pub vases_not_in_files: Vec<String>,
     pub rules_changed: bool,
     pub level_xp_changed: bool,
     pub plot_costs_changed: bool,
 }
 
+/// 一朵花或一个花瓶改了哪些字段
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FlowerChange {
     pub id: String,
@@ -94,10 +111,12 @@ pub struct FlowerChange {
 }
 
 impl ImportPlan {
-    /// 有没有要写进库的东西（只是文件里少了花不算）
+    /// 有没有要写进库的东西（只是文件里少了花或花瓶不算）
     pub fn has_changes(&self) -> bool {
         !self.added.is_empty()
             || !self.changed.is_empty()
+            || !self.vases_added.is_empty()
+            || !self.vases_changed.is_empty()
             || self.rules_changed
             || self.level_xp_changed
             || self.plot_costs_changed
@@ -108,7 +127,7 @@ impl ImportPlan {
 pub struct ImportOptions {
     /// 只对比，不写
     pub dry_run: bool,
-    /// 允许改已有的花
+    /// 允许改已有的花和花瓶
     pub allow_change: bool,
 }
 
@@ -118,7 +137,7 @@ pub enum ImportResult {
     NoChanges,
     /// dry run，什么也没写
     DryRun,
-    /// 要改已有的花，但没有允许，什么也没写
+    /// 要改已有的花或花瓶，但没有允许，什么也没写
     NeedsAllowChange,
     /// 写进去了，这是新的配置版本
     Imported { version: i64 },
@@ -146,7 +165,7 @@ pub async fn import(db: &PgPool, new: &Config, options: ImportOptions) -> Result
         ImportResult::NoChanges
     } else if options.dry_run {
         ImportResult::DryRun
-    } else if !plan.changed.is_empty() && !options.allow_change {
+    } else if !(plan.changed.is_empty() && plan.vases_changed.is_empty()) && !options.allow_change {
         ImportResult::NeedsAllowChange
     } else {
         write(&mut tx, new, &plan).await?;
@@ -182,6 +201,16 @@ fn plan(current: Option<&Config>, new: &Config) -> ImportPlan {
             Some(_) => {}
         }
     }
+    for v in new.vases() {
+        match current.and_then(|c| c.vase(&v.id)) {
+            None => plan.vases_added.push(v.id.clone()),
+            Some(old) if old != v => plan.vases_changed.push(FlowerChange {
+                id: v.id.clone(),
+                fields: changed_fields(old, v),
+            }),
+            Some(_) => {}
+        }
+    }
     if let Some(current) = current {
         plan.not_in_files = current
             .flowers()
@@ -189,22 +218,31 @@ fn plan(current: Option<&Config>, new: &Config) -> ImportPlan {
             .filter(|f| new.flower(&f.id).is_none())
             .map(|f| f.id.clone())
             .collect();
+        plan.vases_not_in_files = current
+            .vases()
+            .iter()
+            .filter(|v| new.vase(&v.id).is_none())
+            .map(|v| v.id.clone())
+            .collect();
     }
     plan.added.sort();
     plan.changed.sort_by(|a, b| a.id.cmp(&b.id));
     plan.not_in_files.sort();
+    plan.vases_added.sort();
+    plan.vases_changed.sort_by(|a, b| a.id.cmp(&b.id));
+    plan.vases_not_in_files.sort();
     plan.rules_changed = current.is_none_or(|c| c.rules() != new.rules());
     plan.level_xp_changed = current.is_none_or(|c| c.level_xp() != new.level_xp());
     plan.plot_costs_changed = current.is_none_or(|c| c.plot_costs() != new.plot_costs());
     plan
 }
 
-/// 两朵花哪些字段不一样（按字段名排序）
-fn changed_fields(old: &Flower, new: &Flower) -> Vec<String> {
-    let old = serde_json::to_value(old).expect("a flower serializes");
-    let new = serde_json::to_value(new).expect("a flower serializes");
+/// 两朵花（或两个花瓶）哪些字段不一样（按字段名排序）
+fn changed_fields<T: Serialize>(old: &T, new: &T) -> Vec<String> {
+    let old = serde_json::to_value(old).expect("config serializes");
+    let new = serde_json::to_value(new).expect("config serializes");
     let (Some(old), Some(new)) = (old.as_object(), new.as_object()) else {
-        unreachable!("a flower serializes to an object");
+        unreachable!("a flower or a vase serializes to an object");
     };
     new.iter()
         .filter(|(k, v)| old.get(*k) != Some(v))
@@ -263,23 +301,60 @@ async fn write(conn: &mut PgConnection, new: &Config, plan: &ImportPlan) -> Resu
             .await
             .with_context(|| format!("writing flower {id}"))?;
     }
+    // 花瓶的槽位指着花，所以写在花后面
+    let ids = plan
+        .vases_added
+        .iter()
+        .chain(plan.vases_changed.iter().map(|c| &c.id));
+    for id in ids {
+        let v = new.vase(id).expect("planned from this config");
+        upsert_vase(conn, v)
+            .await
+            .with_context(|| format!("writing vase {id}"))?;
+    }
+    Ok(())
+}
+
+async fn upsert_vase(conn: &mut PgConnection, v: &Vase) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO vases (id, name, description, grade, unlock_level, unlock_cost, price_pct,
+             slots, asset)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name, description = EXCLUDED.description, grade = EXCLUDED.grade,
+             unlock_level = EXCLUDED.unlock_level, unlock_cost = EXCLUDED.unlock_cost,
+             price_pct = EXCLUDED.price_pct, slots = EXCLUDED.slots, asset = EXCLUDED.asset,
+             updated_at = now()",
+    )
+    .bind(&v.id)
+    .bind(&v.name)
+    .bind(&v.description)
+    .bind(v.grade.as_str())
+    .bind(int(v.unlock_level, "unlock_level")?)
+    .bind(v.unlock_cost)
+    .bind(int(v.price_pct, "price_pct")?)
+    .bind(Json(&v.slots))
+    .bind(&v.asset)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
 async fn upsert_flower(conn: &mut PgConnection, f: &Flower) -> Result<()> {
     sqlx::query(
         "INSERT INTO flowers (id, name, description, grade, unlock_level, unlock_cost, grow_seconds,
-             harvest_qty, harvest_coins, order_price, xp, essence, asset, available_from,
-             available_until, stars, reroll_cost, buffs)
+             harvest_qty, harvest_coins, value, xp, essence, asset, available_from,
+             available_until, level_costs, reroll_cost, buffs)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT (id) DO UPDATE SET
              name = EXCLUDED.name, description = EXCLUDED.description, grade = EXCLUDED.grade,
              unlock_level = EXCLUDED.unlock_level, unlock_cost = EXCLUDED.unlock_cost,
              grow_seconds = EXCLUDED.grow_seconds, harvest_qty = EXCLUDED.harvest_qty,
-             harvest_coins = EXCLUDED.harvest_coins, order_price = EXCLUDED.order_price,
+             harvest_coins = EXCLUDED.harvest_coins, value = EXCLUDED.value,
              xp = EXCLUDED.xp, essence = EXCLUDED.essence, asset = EXCLUDED.asset,
              available_from = EXCLUDED.available_from, available_until = EXCLUDED.available_until,
-             stars = EXCLUDED.stars, reroll_cost = EXCLUDED.reroll_cost, buffs = EXCLUDED.buffs,
+             level_costs = EXCLUDED.level_costs, reroll_cost = EXCLUDED.reroll_cost,
+             buffs = EXCLUDED.buffs,
              updated_at = now()",
     )
     .bind(&f.id)
@@ -291,13 +366,13 @@ async fn upsert_flower(conn: &mut PgConnection, f: &Flower) -> Result<()> {
     .bind(int(f.grow_seconds, "grow_seconds")?)
     .bind(int(f.harvest_qty, "harvest_qty")?)
     .bind(int(f.harvest_coins, "harvest_coins")?)
-    .bind(int(f.order_price, "order_price")?)
+    .bind(int(f.value, "value")?)
     .bind(int(f.xp, "xp")?)
     .bind(int(f.essence, "essence")?)
     .bind(&f.asset)
     .bind(to_time(f.available_from)?)
     .bind(f.available_until.map(to_time).transpose()?)
-    .bind(Json(&f.stars))
+    .bind(Json(&f.level_costs))
     .bind(f.reroll_cost)
     .bind(Json(&f.buffs))
     .execute(conn)
@@ -317,13 +392,13 @@ struct FlowerRow {
     grow_seconds: i32,
     harvest_qty: i32,
     harvest_coins: i32,
-    order_price: i32,
+    value: i32,
     xp: i32,
     essence: i32,
     asset: String,
     available_from: OffsetDateTime,
     available_until: Option<OffsetDateTime>,
-    stars: Json<Vec<StarCost>>,
+    level_costs: Json<Vec<LevelCost>>,
     reroll_cost: i64,
     buffs: Json<BuffValues>,
 }
@@ -331,11 +406,6 @@ struct FlowerRow {
 impl FlowerRow {
     fn into_flower(self) -> Result<Flower> {
         let id = self.id;
-        let stars = self
-            .stars
-            .0
-            .try_into()
-            .map_err(|_| anyhow!("flower {id}: stars must list exactly 3 stars"))?;
         let grade: Grade = self
             .grade
             .parse()
@@ -349,15 +419,59 @@ impl FlowerRow {
             grow_seconds: self.grow_seconds.into(),
             harvest_qty: self.harvest_qty.into(),
             harvest_coins: self.harvest_coins.into(),
-            order_price: self.order_price.into(),
+            value: self.value.into(),
             xp: self.xp.into(),
             essence: self.essence.into(),
             asset: self.asset,
             available_from: to_millis(self.available_from),
             available_until: self.available_until.map(to_millis),
-            stars,
+            level_costs: self.level_costs.0,
             reroll_cost: self.reroll_cost,
             buffs: self.buffs.0,
+            id,
+        })
+    }
+}
+
+/// 库里 vases 表的一行
+#[derive(FromRow)]
+struct VaseRow {
+    id: String,
+    name: String,
+    description: String,
+    grade: String,
+    unlock_level: i32,
+    unlock_cost: i64,
+    price_pct: i32,
+    slots: Json<Vec<Vec<String>>>,
+    asset: String,
+}
+
+impl VaseRow {
+    fn into_vase(self) -> Result<Vase> {
+        let id = self.id;
+        let grade: Grade = self.grade.parse().map_err(|e| anyhow!("vase {id}: {e}"))?;
+        let slots: Vec<[String; VASE_OPTIONS]> = self
+            .slots
+            .0
+            .into_iter()
+            .map(|slot| slot.try_into())
+            .collect::<Result<_, _>>()
+            .map_err(|_| {
+                anyhow!("vase {id}: each slot must list exactly {VASE_OPTIONS} flowers")
+            })?;
+        let slots: [[String; VASE_OPTIONS]; VASE_SLOTS] = slots
+            .try_into()
+            .map_err(|_| anyhow!("vase {id}: slots must list exactly {VASE_SLOTS} slots"))?;
+        Ok(Vase {
+            name: self.name,
+            description: self.description,
+            grade,
+            unlock_level: self.unlock_level.into(),
+            unlock_cost: self.unlock_cost,
+            price_pct: self.price_pct.into(),
+            slots,
+            asset: self.asset,
             id,
         })
     }

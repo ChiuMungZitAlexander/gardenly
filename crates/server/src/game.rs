@@ -3,7 +3,10 @@
 //! 存档不在内存里长期保存，每次操作都从库里读：同一个玩家就算同时有两个连接，
 //! 也会因为行锁一个接一个执行，不会互相覆盖。
 
-use engine::{ActionError, Config, Millis, NextPlot, PlayerState, Rng};
+use engine::{
+    ActionError, Arrangement, Config, Millis, NextMarketSlot, NextPlot, PlayerState, Rng,
+    VASE_SLOTS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -35,7 +38,8 @@ pub enum Op {
         flower_id: String,
     },
     BuyPlot,
-    StarUp {
+    /// 用本花精华和金币给一种花升一级
+    LevelUp {
         flower_id: String,
     },
     Reroll {
@@ -52,6 +56,31 @@ pub enum Op {
     OrderReject {
         slot: usize,
     },
+    /// 用花币买一个花瓶
+    UnlockVase {
+        vase_id: String,
+    },
+    /// 插花：flowers 是三个槽位各插哪朵花，qty 是插几个
+    Arrange {
+        vase_id: String,
+        flowers: [String; VASE_SLOTS],
+        qty: i64,
+    },
+    /// 把一组一样的花艺上架到第 slot 个市场位
+    MarketList {
+        slot: usize,
+        vase_id: String,
+        flowers: [String; VASE_SLOTS],
+    },
+    /// 收卖出的那一组的金币
+    MarketCollect {
+        slot: usize,
+    },
+    /// 下架还没卖出的一组：花艺作废，不给金币
+    MarketCancel {
+        slot: usize,
+    },
+    BuyMarketSlot,
 }
 
 impl Op {
@@ -64,11 +93,17 @@ impl Op {
             Op::Harvest { .. } => "harvest",
             Op::UnlockFlower { .. } => "unlock_flower",
             Op::BuyPlot => "buy_plot",
-            Op::StarUp { .. } => "star_up",
+            Op::LevelUp { .. } => "level_up",
             Op::Reroll { .. } => "reroll",
             Op::ResolveReroll { .. } => "resolve_reroll",
             Op::OrderComplete { .. } => "order_complete",
             Op::OrderReject { .. } => "order_reject",
+            Op::UnlockVase { .. } => "unlock_vase",
+            Op::Arrange { .. } => "arrange",
+            Op::MarketList { .. } => "market_list",
+            Op::MarketCollect { .. } => "market_collect",
+            Op::MarketCancel { .. } => "market_cancel",
+            Op::BuyMarketSlot => "buy_market_slot",
         }
     }
 }
@@ -78,7 +113,8 @@ impl Op {
 pub struct Outcome {
     /// 操作之后的存档；操作被拒绝时是操作之前的（订单照样会补）
     pub state: PlayerState,
-    /// 成功时是这个操作的额外结果（收获得到什么、升星得到什么 buff、交单拿到什么），没有就是 null
+    /// 成功时是这个操作的额外结果（收获得到什么、花升到几级和得到什么 buff、交单拿到什么、
+    /// 上架卖多少、收到多少金币），没有就是 null
     pub result: Result<Value, ActionError>,
     /// 这次补上了新订单的订单位
     pub new_orders: Vec<usize>,
@@ -152,11 +188,36 @@ fn apply(
         Op::Harvest { plot } => state.harvest(config, *plot, now).map(to_json),
         Op::UnlockFlower { flower_id } => state.unlock_flower(config, flower_id, now).map(null),
         Op::BuyPlot => state.buy_plot(config).map(null),
-        Op::StarUp { flower_id } => state.star_up(config, flower_id, rng).map(to_json),
+        Op::LevelUp { flower_id } => state.level_up(config, flower_id, rng).map(to_json),
         Op::Reroll { flower_id, slot } => state.reroll(config, flower_id, *slot, rng).map(to_json),
         Op::ResolveReroll { replace } => state.resolve_reroll(*replace).map(null),
         Op::OrderComplete { slot } => state.complete_order(config, *slot, now).map(to_json),
         Op::OrderReject { slot } => state.reject_order(config, *slot, now).map(null),
+        Op::UnlockVase { vase_id } => state.unlock_vase(config, vase_id).map(null),
+        Op::Arrange {
+            vase_id,
+            flowers,
+            qty,
+        } => state
+            .arrange(config, &arrangement(vase_id, flowers), *qty)
+            .map(null),
+        Op::MarketList {
+            slot,
+            vase_id,
+            flowers,
+        } => state
+            .market_list(config, *slot, &arrangement(vase_id, flowers), now)
+            .map(|price| json!({ "price": price })),
+        Op::MarketCollect { slot } => state.market_collect(config, *slot, now).map(to_json),
+        Op::MarketCancel { slot } => state.market_cancel(*slot, now).map(null),
+        Op::BuyMarketSlot => state.buy_market_slot(config).map(null),
+    }
+}
+
+fn arrangement(vase_id: &str, flowers: &[String; VASE_SLOTS]) -> Arrangement {
+    Arrangement {
+        vase_id: vase_id.to_owned(),
+        flowers: flowers.clone(),
     }
 }
 
@@ -181,8 +242,11 @@ pub struct StateView<'a> {
     pub xp_to_next: Option<i64>,
     /// 下一块地的编号和价格；买满时为 null
     pub next_plot: Option<NextPlotView>,
+    /// 下一个市场位的编号和价格；买满时为 null
+    pub next_market_slot: Option<NextPlotView>,
 }
 
+/// 下一个能买的东西：第几个（从 1 数）、要多少金币
 #[derive(Debug, Serialize)]
 pub struct NextPlotView {
     pub number: usize,
@@ -199,11 +263,14 @@ impl<'a> StateView<'a> {
             next_plot: state
                 .next_plot(config)
                 .map(|NextPlot { number, cost }| NextPlotView { number, cost }),
+            next_market_slot: state
+                .next_market_slot(config)
+                .map(|NextMarketSlot { number, cost }| NextPlotView { number, cost }),
         }
     }
 }
 
-/// 操作系统的随机数，升星、刷新、出订单用
+/// 操作系统的随机数，花升级得星、刷新 buff、出订单用
 pub struct OsRng;
 
 impl Rng for OsRng {

@@ -49,9 +49,11 @@ fn check_accepts_the_real_content() {
     assert_eq!(
         stdout(&o),
         format!(
-            "content 没问题：{} 种花，最多 {} 块地，最高 {} 级。\n",
+            "content 没问题：{} 种花，{} 个花瓶，最多 {} 块地、{} 个市场位，最高 {} 级。\n",
             c.flowers().len(),
+            c.vases().len(),
             c.rules().max_plots,
+            c.market_max_slots(),
             c.level_xp().len() + 1
         )
     );
@@ -61,11 +63,14 @@ fn check_accepts_the_real_content() {
 fn check_lists_the_problems_and_fails() {
     let dir = std::env::temp_dir().join(format!("garden-admin-check-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("flowers")).unwrap();
+    std::fs::create_dir_all(dir.join("vases")).unwrap();
     std::fs::write(dir.join("flowers/rose.yaml"), "id: [unclosed").unwrap();
+    std::fs::write(dir.join("vases/pot.yaml"), "id: pot\nslots: 3\n").unwrap();
     let o = garden_admin(&["check", "--content", dir.to_str().unwrap()], None);
     assert!(!o.status.success());
     let err = stderr(&o);
     assert!(err.contains("flowers/rose.yaml: "), "{err}");
+    assert!(err.contains("vases/pot.yaml: "), "{err}");
     assert!(err.contains("rules.yaml: "), "{err}");
 }
 
@@ -104,6 +109,10 @@ async fn import_writes_the_real_content(db: PgPool) {
         out.starts_with(&format!("新增的花（{flowers}）：")),
         "{out}"
     );
+    assert!(
+        out.contains("\n新增的花瓶（3）：celadon, clay, glaze\n"),
+        "{out}"
+    );
     assert!(out.ends_with("这是 --dry-run，没有写入数据库。\n"), "{out}");
 
     let o = garden_admin(&["import"], Some(&url));
@@ -121,6 +130,7 @@ async fn import_writes_the_real_content(db: PgPool) {
     let stored = server::config_store::load(&db).await.unwrap().unwrap();
     assert_eq!(stored.version, 1);
     assert_eq!(stored.config.flowers().len(), flowers);
+    assert_eq!(stored.config.vases().len(), 3);
 }
 
 #[sqlx::test(migrator = "server::MIGRATOR")]
