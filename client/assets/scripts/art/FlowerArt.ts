@@ -55,7 +55,8 @@ function look(over: Partial<FlowerLook>): FlowerLook {
     return { ...BASE, ...over };
 }
 
-const LOOKS: Record<string, FlowerLook> = {
+/** 每种花的形状。同一种花的几个颜色形状一样，颜色在 TINTS 里 */
+const SHAPES: Record<string, FlowerLook> = {
     daisy: look({ petal: '#ffffff', petal2: '#eef0fa', center: '#ffc93c', petals: 12, width: 0.36, tip: 0.1, centerR: 0.34, stem: 0.8, size: 0.9 }),
     pansy: look({ petal: '#7d4fd0', petal2: '#ffd84d', center: '#33205c', petals: 5, width: 1.0, len: 0.95, tip: 0, layers: 2, centerR: 0.2, stem: 0.7 }),
     sunflower: look({ petal: '#ffc21f', petal2: '#ffa800', center: '#6b3f1d', petals: 14, width: 0.34, tip: 0.7, layers: 2, centerR: 0.5, stem: 1.35, size: 1.2 }),
@@ -63,9 +64,10 @@ const LOOKS: Record<string, FlowerLook> = {
     cosmos: look({ petal: '#ff8ac2', petal2: '#ffb8da', center: '#ffd23f', petals: 8, width: 0.6, tip: 0.05, centerR: 0.24, stem: 1.1 }),
     lavender: look({ kind: 'spike', petal: '#9b7be0', petal2: '#7a59c9', stem: 0.9 }),
     hydrangea: look({ kind: 'ball', petal: '#7fa8f5', petal2: '#a58cf0', center: '#f4f0ff', stem: 0.85, size: 1.15 }),
-    evening_primrose: look({ petal: '#fff1a0', petal2: '#ffe066', center: '#ffae00', petals: 4, width: 1.05, tip: 0, centerR: 0.22, stem: 0.9 }),
     lily: look({ petal: '#ffffff', petal2: '#ffc9dc', center: '#ff9a3c', petals: 6, len: 1.12, width: 0.52, tip: 0.8, layers: 2, centerR: 0.18, stem: 1.15, size: 1.1 }),
     peony: look({ petal: '#ff7eb0', petal2: '#ffb3d1', center: '#ffe08a', petals: 9, width: 0.72, tip: 0, layers: 3, centerR: 0.2, stem: 0.95, size: 1.2 }),
+    // 下面几种现在没放进花瓶，配置里暂时没有；回来的时候还用这套长相
+    evening_primrose: look({ petal: '#fff1a0', petal2: '#ffe066', center: '#ffae00', petals: 4, width: 1.05, tip: 0, centerR: 0.22, stem: 0.9 }),
     iris: look({ petal: '#6a5ae0', petal2: '#b3a5ff', center: '#ffd23f', petals: 3, len: 1.1, width: 0.75, tip: 0.5, layers: 2, centerR: 0.18, stem: 1.2 }),
     night_jasmine: look({ kind: 'spike', petal: '#fdfdf0', petal2: '#d6ecb0', stem: 1.0 }),
     water_lily: look({ petal: '#ffb7d5', petal2: '#fff0f6', center: '#ffd23f', petals: 9, len: 1.05, width: 0.46, tip: 0.75, layers: 2, centerR: 0.22, stem: 0.25, size: 1.1, pad: true }),
@@ -74,27 +76,72 @@ const LOOKS: Record<string, FlowerLook> = {
     star_orchid: look({ petal: '#b78cff', petal2: '#e6d5ff', center: '#fff7c2', petals: 5, len: 1.12, width: 0.5, tip: 0.9, layers: 2, centerR: 0.2, stem: 1.1, sparkle: true }),
 };
 
+/** 每朵花的颜色：[花瓣, 里层或点缀, 花心]。id 是「花_颜色」，形状按前半截去 SHAPES 里找 */
+const TINTS: Record<string, [string, string, string?]> = {
+    daisy_white: ['#ffffff', '#eef0fa', '#ffc93c'],
+    daisy_pink: ['#ffb3d1', '#ffd9e8', '#ffc93c'],
+    daisy_yellow: ['#ffe45c', '#fff2a8', '#f29a1f'],
+    pansy_purple: ['#7d4fd0', '#ffd84d', '#33205c'],
+    pansy_yellow: ['#ffd23f', '#8a4fd0', '#4a2a12'],
+    pansy_blue: ['#4f7fe0', '#ffffff', '#1f2f6b'],
+    sunflower_gold: ['#ffc21f', '#ffa800', '#6b3f1d'],
+    sunflower_orange: ['#ff9a2e', '#f57a10', '#5a3216'],
+    sunflower_red: ['#d9482b', '#f08a3c', '#3f2210'],
+    tulip_red: ['#ff5d73', '#ff93a3'],
+    tulip_yellow: ['#ffd23f', '#ffe98a'],
+    tulip_purple: ['#a56be0', '#cfa8f5'],
+    cosmos_pink: ['#ff8ac2', '#ffb8da', '#ffd23f'],
+    cosmos_white: ['#ffffff', '#f3ecf7', '#ffd23f'],
+    cosmos_orange: ['#ff9c3a', '#ffc27a', '#c9571a'],
+    lavender_purple: ['#9b7be0', '#7a59c9'],
+    lavender_blue: ['#6f9bf0', '#4f78d6'],
+    lavender_white: ['#f4f0ff', '#d9d0f0'],
+    hydrangea_blue: ['#7fa8f5', '#a58cf0', '#f4f0ff'],
+    hydrangea_pink: ['#ff9fc6', '#ffc4dc', '#fff4f8'],
+    hydrangea_purple: ['#a880f0', '#c9a8ff', '#f4f0ff'],
+    lily_white: ['#ffffff', '#ffc9dc', '#ff9a3c'],
+    lily_pink: ['#ff9fc0', '#ffd0e0', '#ffb347'],
+    lily_orange: ['#ff9a3c', '#ffc27a', '#a6431a'],
+    peony_pink: ['#ff7eb0', '#ffb3d1', '#ffe08a'],
+    peony_red: ['#e0405f', '#f57a94', '#ffe08a'],
+    peony_white: ['#fff7f2', '#ffe3ea', '#ffe08a'],
+};
+
+/** 算过的长相记下来，一朵花只算一次 */
+const looks = new Map<string, FlowerLook>();
+
 const STEM = '#4caf50';
 const STEM_DARK = '#2e7d32';
 const LEAF = '#66bb6a';
 
 /** 这种花的长相；没给它画过的新花，按 id 算一个固定的样子，至少颜色各不相同 */
 export function lookOf(flowerId: string): FlowerLook {
-    const known = LOOKS[flowerId];
-    if (known) {
-        return known;
+    let found = looks.get(flowerId);
+    if (!found) {
+        found = makeLook(flowerId);
+        looks.set(flowerId, found);
+    }
+    return found;
+}
+
+function makeLook(flowerId: string): FlowerLook {
+    const cut = flowerId.lastIndexOf('_');
+    const shape = SHAPES[flowerId] || (cut > 0 ? SHAPES[flowerId.slice(0, cut)] : undefined);
+    const tint = TINTS[flowerId];
+    if (shape && tint) {
+        return { ...shape, petal: tint[0], petal2: tint[1], center: tint[2] || shape.center };
     }
     let h = 0;
     for (let i = 0; i < flowerId.length; i++) {
         h = (h * 31 + flowerId.charCodeAt(i)) >>> 0;
     }
     const hue = h % 360;
+    // 认得形状、不认得颜色（同一种花出了新颜色）：形状照旧，颜色按 id 算
     return look({
+        ...(shape || {}),
         petal: hsl(hue, 0.75, 0.68),
         petal2: hsl(hue, 0.8, 0.82),
-        petals: 5 + (h % 4),
-        tip: ((h >> 3) % 10) / 10,
-        layers: 1 + ((h >> 5) % 2),
+        ...(shape ? {} : { petals: 5 + (h % 4), tip: ((h >> 3) % 10) / 10, layers: 1 + ((h >> 5) % 2) }),
     });
 }
 

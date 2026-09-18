@@ -167,7 +167,9 @@ export type IconName =
     | 'seed'
     | 'plus'
     | 'forward'
-    | 'check';
+    | 'check'
+    | 'vase'
+    | 'stall';
 
 /** 一个小图标，圆心在 (cx, cy)，大约占半径 r 的圆 */
 export function drawIcon(pen: Pen, name: IconName, cx: number, cy: number, r: number): void {
@@ -320,6 +322,47 @@ export function drawIcon(pen: Pen, name: IconName, cx: number, cy: number, r: nu
             pen.lineTo(cx - r * 0.15, cy - r * 0.55);
             pen.lineTo(cx + r * 0.75, cy + r * 0.6);
             pen.stroke('#ffffff', r * 0.3);
+            break;
+        }
+        case 'vase': {
+            // 插着一朵花的小花瓶
+            pen.moveTo(cx, cy - r * 0.05);
+            pen.lineTo(cx, cy + r * 0.5);
+            pen.stroke('#4caf50', line);
+            for (let i = 0; i < 5; i++) {
+                petal(pen, cx, cy + r * 0.62, Math.PI / 2 + (i * 2 * Math.PI) / 5, r * 0.42, r * 0.32, 0.1);
+            }
+            pen.fill('#ff8fbd');
+            pen.stroke('#d4578c', line * 0.6);
+            pen.circle(cx, cy + r * 0.62, r * 0.13);
+            pen.fill('#ffd23f');
+            pen.moveTo(cx - r * 0.3, cy - r * 0.02);
+            pen.cubicTo(cx - r * 0.85, cy - r * 0.3, cx - r * 0.7, cy - r, cx - r * 0.3, cy - r);
+            pen.lineTo(cx + r * 0.3, cy - r);
+            pen.cubicTo(cx + r * 0.7, cy - r, cx + r * 0.85, cy - r * 0.3, cx + r * 0.3, cy - r * 0.02);
+            pen.close();
+            pen.fill('#7cc6e8');
+            pen.stroke('#3f8fb8', line);
+            break;
+        }
+        case 'stall': {
+            // 带条纹雨棚的小摊
+            pen.rect(cx - r * 0.75, cy - r * 0.9, r * 1.5, r * 0.95);
+            pen.fill('#fff0d6');
+            pen.stroke('#a06a35', line);
+            pen.rect(cx - r * 0.2, cy - r * 0.9, r * 0.5, r * 0.6);
+            pen.fill('#d99a5b');
+            const w = (r * 2) / 4;
+            for (let i = 0; i < 4; i++) {
+                const x = cx - r + i * w;
+                pen.moveTo(x, cy + r * 0.85);
+                pen.lineTo(x + w, cy + r * 0.85);
+                pen.lineTo(x + w, cy + r * 0.25);
+                pen.quadTo(x + w / 2, cy - r * 0.1, x, cy + r * 0.25);
+                pen.close();
+                pen.fill(i % 2 === 0 ? '#f0625f' : '#ffffff');
+                pen.stroke('#c9433f', line * 0.7);
+            }
             break;
         }
     }
