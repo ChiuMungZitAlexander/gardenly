@@ -1,0 +1,14 @@
+id: celadon
+name: 青瓷瓶
+description: 釉色像雨后的天，花插进去显得格外清爽。
+grade: bing                        # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
+unlock_level: 3
+unlock_cost: 60                    # 到等级后还要多少花币买；0 = 到等级就送
+price_pct: 110                     # 花艺单价 = 三朵花的价值之和 × 这个百分比
+asset: vases/celadon.png
+
+# 三个槽位各能插哪三种花。每个槽位的第一种跟着花瓶就能种，后两种要另外用花币解锁。
+slots:
+  - [tulip_red, tulip_yellow, tulip_purple]
+  - [cosmos_pink, cosmos_white, cosmos_orange]
+  - [lavender_purple, lavender_blue, lavender_white]

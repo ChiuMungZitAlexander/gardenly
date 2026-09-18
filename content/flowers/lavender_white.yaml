@@ -1,0 +1,26 @@
+id: lavender_white
+name: 白薰衣草
+description: 很少见的白色，香味淡一些。
+grade: bing                        # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
+unlock_level: 10
+unlock_cost: 600                   # 到等级后还要多少花币解锁；0 = 到等级就能种
+grow_seconds: 1500                 # 浇水后多久成熟（秒）
+harvest_qty: 2                     # 每次收获几朵，进仓库
+harvest_coins: 4                   # 每次收获给的金币
+value: 30                          # 插进花艺里，每朵值多少金币
+xp: 4                              # 每次收获给的经验
+asset: flowers/lavender_white.png
+available_from: 2026-12-01T00:00:00+08:00
+
+# 升级：这种花从 1 级升到 20 级，每升一级都要本花精华和金币
+essence: 8                         # 每次收获掉几个本花精华
+upgrades:                          # 每一段：从上一段升到 to_level 一共要多少，段里每一级平摊
+  - { to_level: 10, essence: 1500, coins: 800 }    # 10 级：1 星，多收 1 朵
+  - { to_level: 13, essence: 4000, coins: 2400 }   # 13 级：2 星
+  - { to_level: 16, essence: 8000, coins: 6400 }   # 16 级：3 星，多收 1 朵
+  - { to_level: 20, essence: 16000, coins: 16000 } # 20 级：满级，多收 1 朵
+reroll_cost: 1200                  # 刷新一个 buff 要多少金币
+buffs:                             # 1–5 级 buff 的数值（越高级越难出）
+  essence: [8, 16, 24, 32, 40]     # 每次收获多掉几个本花精华
+  coins: [1, 2, 3, 4, 6]           # 每次收获多拿几个金币
+  grow: [4, 8, 12, 16, 20]         # 成熟时间缩短百分之几

@@ -2,21 +2,31 @@
 # 数值是用数值模拟调出来的（见 README「改花和数值」），改之前先跑一遍，改完再跑一遍对比。
 
 rules:
-  start_coins: 20                  # 新玩家的金币
-  start_flower_coins: 0            # 新玩家的花币
-  start_plots: 4                   # 开局送几块地
-  max_plots: 64                    # 最多几块地
-  water_max: 120                   # 水最多存多少滴；新玩家是满的
-  water_regen_seconds: 120         # 每隔几秒恢复 1 滴水
-  water_per_plot: 1                # 浇一块地耗几滴水
-  star_level: 20                   # 几级开放升星
-  tier_weights: [50, 25, 15, 7, 3] # buff 1 到 5 级的出现权重
-  order_cooldown_seconds: 10       # 交单或拒绝后，这个订单位冷却几秒
-  order_kind_weights: [50, 35, 15] # 一张订单要 1、2、3 种花的权重
-  order_harvests_min: 1            # 订单里每种花要几次收获的量（再乘这朵花的 harvest_qty）
-  order_harvests_max: 3
-  order_flower_coins_pct: 10       # 订单给的花币 = 订单金币 × 这个百分比，向上取整
-  order_xp_pct: 10                 # 订单给的经验 = 订单金币 × 这个百分比，向上取整
+  start_coins: 20                               # 新玩家的金币
+  start_flower_coins: 0                         # 新玩家的花币
+  start_plots: 4                                # 开局送几块地
+  max_plots: 64                                 # 最多几块地
+  water_max: 120                                # 水最多存多少滴；新玩家是满的
+  water_regen_seconds: 120                      # 每隔几秒恢复 1 滴水
+  water_per_plot: 1                             # 浇一块地耗几滴水
+  flower_upgrade_level: 20                      # 玩家几级开放给花升级和刷新 buff
+  flower_max_level: 20                          # 花最高几级
+  flower_star_levels: [10, 13, 16]              # 花升到这几级各得一颗星：开一个 buff 位，随机一个 buff
+  flower_bonus_levels: [10, 16, 20]             # 花升到这几级，每次收获各多收 1 朵
+  tier_weights: [50, 25, 15, 7, 3]              # buff 1 到 5 级的出现权重
+  order_cooldown_seconds: 10                    # 交单或拒绝后，这个订单位冷却几秒
+  order_kind_weights: [70, 30]                  # 一张订单要 1、2 种花艺的权重
+  order_qty_min: 1                              # 订单里每种花艺要几个
+  order_qty_max: 3
+  order_coins_pct: 25                           # 订单给的金币 = 订单里花艺的总价 × 这个百分比，向上取整
+  order_flower_coins_pct: 30                    # 订单给的花币，算法同上
+  order_xp_pct: 10                              # 订单给的经验，算法同上
+  order_locked_pct: 15                          # 百分之几的订单会要一朵还没解锁的花（等级已到、能用花币解锁的）
+  market_group_size: 12                         # 市场上一组是几个一样的花艺
+  market_sale_seconds: 7200                     # 一组上架后多少秒卖出
+  market_start_slots: 2                         # 开局送几个市场位
+  market_slot_costs: [2000, 8000, 30000, 80000] # 再往后每个市场位各要多少金币；有几项就能再买几个
+  market_xp_pct: 10                             # 收一组的金币时另给的经验 = 这一组的售价 × 这个百分比，向上取整
 
 # 从第 n 级升到 n+1 级要多少经验，第一行是 1 → 2 级。表有几行，最高级就是行数 + 1。
 # 按「每 2 小时上线」的玩家调：大约 8.5 天到 20 级，之后越来越慢，大约半年到 50 级。

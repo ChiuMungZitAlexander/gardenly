@@ -1,0 +1,14 @@
+id: clay
+name: 陶土瓶
+description: 手捏的小陶瓶，朴素耐看，配什么花都不抢眼。
+grade: ding                        # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
+unlock_level: 1
+unlock_cost: 0                     # 到等级后还要多少花币买；0 = 到等级就送
+price_pct: 100                     # 花艺单价 = 三朵花的价值之和 × 这个百分比
+asset: vases/clay.png
+
+# 三个槽位各能插哪三种花。每个槽位的第一种跟着花瓶就能种，后两种要另外用花币解锁。
+slots:
+  - [daisy_white, daisy_pink, daisy_yellow]
+  - [pansy_purple, pansy_yellow, pansy_blue]
+  - [sunflower_gold, sunflower_orange, sunflower_red]
