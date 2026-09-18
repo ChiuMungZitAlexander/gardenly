@@ -2,7 +2,7 @@ id: peony_pink
 name: 粉芍药
 description: 花瓣一层叠一层，开起来很有排场。
 grade: yi                          # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
-unlock_level: 8
+unlock_level: 10
 unlock_cost: 0                     # 到等级后还要多少花币解锁；0 = 到等级就能种
 grow_seconds: 5400                  # 浇水后多久成熟（秒）
 harvest_qty: 2                     # 每次收获几朵，进仓库

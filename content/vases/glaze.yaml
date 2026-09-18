@@ -2,7 +2,7 @@ id: glaze
 name: 琉璃瓶
 description: 半透明的琉璃，光一照，连花茎都好看。
 grade: yi                          # 等级：ding 丁 / bing 丙 / yi 乙 / jia 甲 / te 特等
-unlock_level: 8
+unlock_level: 10
 unlock_cost: 1500                  # 到等级后还要多少花币买；0 = 到等级就送
 price_pct: 120                     # 花艺单价 = 三朵花的价值之和 × 这个百分比
 asset: vases/glaze.png
