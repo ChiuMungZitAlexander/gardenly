@@ -2,7 +2,7 @@
 
 import { Component, Mask, Node, ScrollView, UIOpacity, UITransform, Vec3, _decorator, tween } from 'cc';
 import { drawIcon } from '../art/SceneArt';
-import { C, TextButton, blocker, box, clickable, paint, panel, popIn, shape, text } from './Kit';
+import { ButtonKind, C, TextButton, blocker, box, clickable, paint, panel, popIn, shape, text } from './Kit';
 
 const { ccclass } = _decorator;
 
@@ -82,12 +82,20 @@ export class Popup {
     }
 }
 
-/** 问一句「确定吗」。点确定调 onOk */
-export function confirm(host: PopupHost, title: string, message: string, okText: string, onOk: () => void, cancelText = '取消'): Popup {
+/** 问一句「确定吗」。点确定调 onOk。okKind 是确定按钮的颜色：反悔不了的事用红的 */
+export function confirm(
+    host: PopupHost,
+    title: string,
+    message: string,
+    okText: string,
+    onOk: () => void,
+    cancelText = '取消',
+    okKind: ButtonKind = 'green',
+): Popup {
     const p = new Popup(host, title, 600, 380);
     text(p.body, message, 0, 20, { size: 28, color: C.inkSoft, wrap: 520 });
     new TextButton(p.body, cancelText, -140, -126, 230, 84, 'plain', () => p.close());
-    new TextButton(p.body, okText, 140, -126, 230, 84, 'green', () => {
+    new TextButton(p.body, okText, 140, -126, 230, 84, okKind, () => {
         p.close();
         onOk();
     });

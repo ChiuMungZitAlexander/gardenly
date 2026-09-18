@@ -3,8 +3,9 @@
 import { Label, Node } from 'cc';
 import { drawFlowerHead } from '../art/FlowerArt';
 import { IconName, drawIcon } from '../art/SceneArt';
+import { drawArrangement } from '../art/VaseArt';
 import { Game, formatCountdown, formatNumber } from '../game/Game';
-import { OrderSlot } from '../game/Types';
+import { Arrangement, OrderSlot } from '../game/Types';
 import { C, TextButton, box, clickable, color, paint, shape, text } from '../ui/Kit';
 
 /** 状态栏的高度 */
@@ -139,6 +140,8 @@ export class Hud {
 export interface OrdersHost {
     onOrderComplete(slot: number): void;
     onOrderReject(slot: number): void;
+    /** 点了订单上的一种花艺：去插这种 */
+    onOrderItem(arrangement: Arrangement): void;
 }
 
 interface OrderCard {
@@ -207,7 +210,8 @@ export class OrdersBar {
         if (slot.state === 'cooling') {
             return 'cooling:' + slot.ready_at;
         }
-        const have = slot.items.map((it) => Math.min(999, this.game.stock(it.flower_id))).join(',');
+        // 库存变了、花或花瓶解锁了，卡片上的数和小锁都要跟着变
+        const have = slot.items.map((it) => Math.min(999, this.game.arrangementStock(it.arrangement)) + (this.game.makeable(it.arrangement) ? '' : 'x')).join(',');
         return 'open:' + slot.created_at + ':' + have;
     }
 
@@ -226,36 +230,46 @@ export class OrdersBar {
             card.countdown = text(card.root, '', 0, -22, { size: 32, bold: true, color: C.inkSoft });
             return;
         }
-        // 要的花：图标，下面是「有几朵/要几朵」
+        // 要的花艺：图标，下面是「有几个/要几个」。点图标去插这种花艺
         const n = slot.items.length;
-        const gap = Math.min(76, (w - 24) / n);
+        const gap = Math.min(104, (w - 24) / n);
         slot.items.forEach((item, k) => {
             const x = (k - (n - 1) / 2) * gap;
-            const have = this.game.stock(item.flower_id);
-            shape(card.root, 'item', x, 62, (pen) => {
-                pen.circle(0, 0, 30);
+            const have = this.game.arrangementStock(item.arrangement);
+            const enough = have >= item.qty;
+            const icon = box(card.root, 'item', x, 62, 88, 88);
+            paint(box(icon, 'art'), (pen) => {
+                pen.circle(0, 0, 42);
                 pen.fill(C.white);
-                pen.stroke(have >= item.qty ? C.green : C.line, 3);
-                drawFlowerHead(pen, item.flower_id, 0, 0, 20);
+                pen.stroke(enough ? C.green : C.line, 3);
+                drawArrangement(pen, item.arrangement.vase_id, item.arrangement.flowers, 0, 3, 36);
+                // 里面有还没解锁的花或花瓶：角上挂一把小锁
+                if (!enough && !this.game.makeable(item.arrangement)) {
+                    pen.circle(30, -28, 15);
+                    pen.fill(C.cream);
+                    pen.stroke(C.line, 2);
+                    drawIcon(pen, 'lock', 30, -27, 9);
+                }
             });
-            text(card.root, `${Math.min(have, 999)}/${item.qty}`, x, 16, {
+            clickable(icon, () => this.host.onOrderItem(item.arrangement));
+            text(card.root, `${Math.min(have, 999)}/${item.qty}`, x, 4, {
                 size: 22,
                 bold: true,
-                color: have >= item.qty ? C.greenDark : C.red,
+                color: enough ? C.greenDark : C.red,
             });
         });
         // 报酬
-        const reward = box(card.root, 'reward', 0, -20);
+        const reward = box(card.root, 'reward', 0, -28);
         paint(reward, (pen) => {
             drawIcon(pen, 'coin', -w / 2 + 34, 0, 13);
             drawIcon(pen, 'flower_coin', 14, 0, 13);
         });
-        text(card.root, formatNumber(slot.reward.coins), -w / 2 + 54, -19, { size: 22, align: 'left', bold: true });
-        text(card.root, formatNumber(slot.reward.flower_coins), 34, -19, { size: 22, align: 'left', bold: true });
+        text(card.root, formatNumber(slot.reward.coins), -w / 2 + 54, -27, { size: 22, align: 'left', bold: true });
+        text(card.root, formatNumber(slot.reward.flower_coins), 34, -27, { size: 22, align: 'left', bold: true });
         // 交付和拒绝
         const can = this.game.canComplete(slot);
-        new TextButton(card.root, '交付', -34, -72, w - 100, 60, can ? 'green' : 'grey', () => this.host.onOrderComplete(index), 26);
-        const reject = box(card.root, 'reject', w / 2 - 40, -72, 60, 60);
+        new TextButton(card.root, '交付', -34, -76, w - 100, 56, can ? 'green' : 'grey', () => this.host.onOrderComplete(index), 26);
+        const reject = box(card.root, 'reject', w / 2 - 40, -76, 60, 60);
         shape(reject, 'icon', 0, 0, (pen) => {
             pen.circle(0, 0, 28);
             pen.fill(C.creamDark);
@@ -268,17 +282,22 @@ export class OrdersBar {
 export interface NavHost {
     onOpenSeeds(): void;
     onOpenWarehouse(): void;
-    onOpenStars(): void;
+    onOpenArrange(): void;
+    onOpenMarket(): void;
+    onOpenLevels(): void;
     onToggleShovel(): void;
 }
 
-/** 最下面的一排按钮：种子、仓库、升星、铲除 */
+const NAV_BUTTONS = 6;
+
+/** 最下面的一排按钮：种子、仓库、插花、市场、升级、铲除 */
 export class NavBar {
     readonly node: Node;
     private seedIcon: Node;
     private seedLabel: Label;
     private shovelBg: Node;
     private shovelLabel: Label;
+    private marketDot: Node;
     private seedDrawn = '?';
     private buttonW: number;
 
@@ -289,15 +308,26 @@ export class NavBar {
             pen.fill('#fff8eceb');
             pen.stroke(C.line, 4);
         });
-        this.buttonW = Math.floor((w - 50) / 4);
+        this.buttonW = Math.floor((w - 20 - (NAV_BUTTONS - 1) * 8) / NAV_BUTTONS);
         const seed = this.button(0, '种子', () => host.onOpenSeeds());
         this.seedIcon = box(seed, 'icon', 0, 16);
         this.seedLabel = seed.getChildByName('label')!.getComponent(Label)!;
         const bag = this.button(1, '仓库', () => host.onOpenWarehouse());
         shape(bag, 'icon', 0, 16, (pen) => drawIcon(pen, 'bag', 0, 0, 24));
-        const star = this.button(2, '升星', () => host.onOpenStars());
+        const vase = this.button(2, '插花', () => host.onOpenArrange());
+        shape(vase, 'icon', 0, 14, (pen) => drawIcon(pen, 'vase', 0, 0, 26));
+        const market = this.button(3, '市场', () => host.onOpenMarket());
+        shape(market, 'icon', 0, 16, (pen) => drawIcon(pen, 'stall', 0, 0, 26));
+        // 有卖出了还没收的，按钮角上亮一个红点
+        this.marketDot = shape(market, 'dot', this.buttonW / 2 - 16, NAV_HEIGHT / 2 - 26, (pen) => {
+            pen.circle(0, 0, 11);
+            pen.fill(C.red);
+            pen.stroke(C.white, 3);
+        });
+        this.marketDot.active = false;
+        const star = this.button(4, '升级', () => host.onOpenLevels());
         shape(star, 'icon', 0, 16, (pen) => drawIcon(pen, 'star', 0, 0, 26));
-        const shovel = this.button(3, '铲除', () => host.onToggleShovel());
+        const shovel = this.button(5, '铲除', () => host.onToggleShovel());
         shape(shovel, 'icon', 0, 16, (pen) => drawIcon(pen, 'shovel', 0, 0, 24));
         this.shovelBg = shovel.getChildByName('bg')!;
         this.shovelLabel = shovel.getChildByName('label')!.getComponent(Label)!;
@@ -307,9 +337,9 @@ export class NavBar {
 
     private button(i: number, label: string, onClick: () => void): Node {
         const w = this.buttonW;
-        const n = box(this.node, 'button', (i - 1.5) * (w + 10), 0, w, NAV_HEIGHT - 20);
+        const n = box(this.node, 'button', (i - (NAV_BUTTONS - 1) / 2) * (w + 8), 0, w, NAV_HEIGHT - 20);
         this.drawButton(box(n, 'bg'), false);
-        const l = text(n, label, 0, -34, { size: 24, bold: true, fit: w - 12 });
+        const l = text(n, label, 0, -34, { size: 24, bold: true, fit: w - 8 });
         l.node.name = 'label';
         clickable(n, onClick);
         return n;
@@ -340,6 +370,11 @@ export class NavBar {
                 drawIcon(pen, 'seed', 0, 0, 24);
             }
         });
+    }
+
+    /** 市场上有没有卖出了等着收金币的 */
+    setMarketDot(on: boolean): void {
+        this.marketDot.active = on;
     }
 
     /** 铲除模式开着的时候按钮变成橙色 */

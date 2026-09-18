@@ -4,7 +4,7 @@ import { Node, UITransform, sys, view } from 'cc';
 import { drawBackground, drawGrass, drawTree } from './art/SceneArt';
 import { CLIENT_VERSION, SERVERS, ServerEntry, wsUrl } from './env/Env';
 import { Game, formatNumber } from './game/Game';
-import { HarvestResult, Millis, PlayerState, Push, Reply, Reward } from './game/Types';
+import { Arrangement, HarvestResult, Millis, PlayerState, Push, Reply, Reward } from './game/Types';
 import { GameSocket } from './net/GameSocket';
 import { ApiError, LoggedIn, fetchConfig, logout } from './net/Http';
 import { C, TextButton, blocker, box, floatUp, paint, panel, shape, text } from './ui/Kit';
@@ -12,7 +12,9 @@ import { Popup, Ticker, Toasts, confirm } from './ui/Popup';
 import { GardenView } from './views/GardenView';
 import { LoginView } from './views/LoginView';
 import { HUD_HEIGHT, Hud, NAV_HEIGHT, NavBar, ORDERS_HEIGHT, OrdersBar } from './views/MainView';
-import { DevPanel, MePanel, Panel, PanelHost, SeedPanel, StarPanel, WarehousePanel, harvestText } from './views/Panels';
+import { Panel, PanelHost } from './views/PanelKit';
+import { DevPanel, LevelPanel, MePanel, SeedPanel, WarehousePanel, harvestText } from './views/Panels';
+import { ArrangePanel, MarketPanel } from './views/VasePanels';
 
 /** 存在本机的几样东西 */
 const KEY_SERVER = 'gardenly.server';
@@ -295,6 +297,9 @@ export class App implements PanelHost {
             this.probeDevTools();
         } else if (push.push === 'order_arrived') {
             this.toast('来新订单了');
+        } else if (push.push === 'market_sold') {
+            this.toast('市场上有一组花艺卖出了，去收金币吧');
+            this.refresh();
         } else if (push.push === 'config_changed') {
             this.reloadConfig();
         } else if (push.push === 'kicked' || push.push === 'update_required') {
@@ -380,12 +385,15 @@ export class App implements PanelHost {
         this.orders = new OrdersBar(this.screen, w, this.game, {
             onOrderComplete: (slot) => this.completeOrder(slot),
             onOrderReject: (slot) => this.rejectOrder(slot),
+            onOrderItem: (arrangement) => this.openArrange(arrangement),
         });
         this.orders.node.setPosition(0, -h / 2 + NAV_HEIGHT + ORDERS_HEIGHT / 2, 0);
         this.nav = new NavBar(this.screen, w, {
             onOpenSeeds: () => this.openSeeds(-1),
             onOpenWarehouse: () => this.openPanel(new WarehousePanel(this)),
-            onOpenStars: () => this.openPanel(new StarPanel(this)),
+            onOpenArrange: () => this.openArrange(),
+            onOpenMarket: () => this.openPanel(new MarketPanel(this)),
+            onOpenLevels: () => this.openPanel(new LevelPanel(this)),
             onToggleShovel: () => this.toggleShovel(),
         });
         this.nav.node.setPosition(0, -h / 2 + NAV_HEIGHT / 2, 0);
@@ -414,6 +422,7 @@ export class App implements PanelHost {
         if (this.nav) {
             const f = this.seed ? this.game.flower(this.seed) : undefined;
             this.nav.setSeed(f ? f.id : null, f ? f.name : '');
+            this.nav.setMarketDot(this.game.soldCount() > 0);
         }
         if (this.panel) {
             this.panel.refresh();
@@ -451,6 +460,12 @@ export class App implements PanelHost {
         if (this.orders) {
             this.orders.tick();
         }
+        if (this.nav) {
+            this.nav.setMarketDot(this.game.soldCount() > 0);
+        }
+        if (this.panel && this.panel.tick) {
+            this.panel.tick();
+        }
         const socket = this.socket;
         const state = this.game.state;
         if (!socket || !socket.isOpen || !state) {
@@ -483,6 +498,10 @@ export class App implements PanelHost {
 
     toast(message: string): void {
         this.toasts.show(message);
+    }
+
+    openArrange(want?: Arrangement): void {
+        this.openPanel(new ArrangePanel(this, want));
     }
 
     // ───────────── 点地块 ─────────────

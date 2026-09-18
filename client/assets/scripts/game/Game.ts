@@ -2,7 +2,7 @@
 // 规则都在服务端，这里只做「显示用」的计算（倒计时、现在有多少水、哪些花能种），
 // 算法照着 crates/engine 写，真正算数的是服务端的回复。
 
-import { Account, Buff, FlowerDef, GameConfig, Grade, Millis, OrderSlot, PlayerState, StarCost } from './Types';
+import { Account, Arrangement, ArrangementStack, Buff, FlowerDef, GameConfig, Grade, LevelCost, Millis, OrderSlot, PlayerState, VaseDef } from './Types';
 
 /** 一种花现在能不能种 */
 export type FlowerStatus =
@@ -11,8 +11,23 @@ export type FlowerStatus =
     | { kind: 'locked'; level: number }
     /** 等级够了，还要花花币解锁 */
     | { kind: 'purchasable'; cost: number }
+    /** 能插它的花瓶还没到手；vase 是那个花瓶（配置里哪个花瓶都不收它时为 null） */
+    | { kind: 'needs_vase'; vase: VaseDef | null }
     | { kind: 'upcoming' }
     | { kind: 'ended' };
+
+/** 一个花瓶现在能不能用 */
+export type VaseStatus =
+    | { kind: 'ok' }
+    | { kind: 'locked'; level: number }
+    /** 等级够了，还要花花币买 */
+    | { kind: 'purchasable'; cost: number };
+
+/** 一个市场位现在的样子（卖出与否按服务器时间算好了） */
+export type MarketView =
+    | { stage: 'empty' }
+    | { stage: 'selling'; arrangement: Arrangement; qty: number; price: number; remainMs: number }
+    | { stage: 'sold'; arrangement: Arrangement; qty: number; price: number };
 
 /** 一块地现在的样子（成熟与否按服务器时间算好了） */
 export type PlotView =
@@ -35,6 +50,8 @@ export class Game {
     private offset = 0;
     private byId = new Map<string, FlowerDef>();
     private sorted: FlowerDef[] = [];
+    private vaseById = new Map<string, VaseDef>();
+    private sortedVases: VaseDef[] = [];
     private listeners: Listener[] = [];
 
     /** 状态或配置变了就调；返回一个取消监听的函数 */
@@ -66,9 +83,16 @@ export class Game {
             return (
                 a.unlock_level - b.unlock_level ||
                 GRADE_ORDER.indexOf(a.grade) - GRADE_ORDER.indexOf(b.grade) ||
-                a.order_price - b.order_price ||
+                a.value - b.value ||
                 (a.id < b.id ? -1 : 1)
             );
+        });
+        this.vaseById.clear();
+        for (const v of config.vases) {
+            this.vaseById.set(v.id, v);
+        }
+        this.sortedVases = config.vases.slice().sort((a, b) => {
+            return a.unlock_level - b.unlock_level || a.unlock_cost - b.unlock_cost || (a.id < b.id ? -1 : 1);
         });
         this.emit();
     }
@@ -108,6 +132,10 @@ export class Game {
         if (f.available_until !== null && now >= f.available_until) {
             return { kind: 'ended' };
         }
+        const vases = this.sortedVases.filter((v) => v.slots.some((slot) => slot.indexOf(id) >= 0));
+        if (!vases.some((v) => this.vaseStatus(v.id).kind === 'ok')) {
+            return { kind: 'needs_vase', vase: vases[0] || null };
+        }
         if (s.level < f.unlock_level) {
             return { kind: 'locked', level: f.unlock_level };
         }
@@ -116,6 +144,31 @@ export class Game {
             return { kind: 'purchasable', cost: f.unlock_cost };
         }
         return { kind: 'ok' };
+    }
+
+    vase(id: string): VaseDef | undefined {
+        return this.vaseById.get(id);
+    }
+
+    /** 按拿到的先后排好的全部花瓶 */
+    vases(): VaseDef[] {
+        return this.sortedVases;
+    }
+
+    /** 配置里没有的花瓶算「等级不够」，反正用不了 */
+    vaseStatus(id: string): VaseStatus {
+        const v = this.vaseById.get(id);
+        const s = this.state;
+        if (!v || !s) {
+            return { kind: 'locked', level: 0 };
+        }
+        if (s.vases.indexOf(id) >= 0) {
+            return { kind: 'ok' };
+        }
+        if (s.level < v.unlock_level) {
+            return { kind: 'locked', level: v.unlock_level };
+        }
+        return v.unlock_cost > 0 ? { kind: 'purchasable', cost: v.unlock_cost } : { kind: 'ok' };
     }
 
     stock(id: string): number {
@@ -133,13 +186,44 @@ export class Game {
         return mine ? mine.buffs : [];
     }
 
-    /** 升下一星要多少；满星时为 null */
-    nextStarCost(id: string): StarCost | null {
+    /** 这种花现在几级；还没碰过的花是 1 级 */
+    flowerLevel(id: string): number {
+        const mine = this.state && this.state.flowers[id];
+        return mine ? mine.level : 1;
+    }
+
+    /** 这种花升下一级要多少；满级时为 null */
+    nextLevelCost(id: string): LevelCost | null {
         const f = this.byId.get(id);
         if (!f) {
             return null;
         }
-        return f.stars[this.buffs(id).length] || null;
+        return f.level_costs[this.flowerLevel(id) - 1] || null;
+    }
+
+    /** 现在收获一次这种花得几朵（算上升级多收的） */
+    harvestQty(id: string): number {
+        const f = this.byId.get(id);
+        if (!f || !this.config) {
+            return 0;
+        }
+        const level = this.flowerLevel(id);
+        return f.harvest_qty + this.config.rules.flower_bonus_levels.filter((l) => l <= level).length;
+    }
+
+    /** 这种花再往上升，最近的一个好处在几级、是什么；没有了为 null */
+    nextLevelPerk(id: string): { level: number; star: boolean; bonus: boolean } | null {
+        if (!this.config) {
+            return null;
+        }
+        const rules = this.config.rules;
+        const level = this.flowerLevel(id);
+        const ahead = rules.flower_star_levels.concat(rules.flower_bonus_levels).filter((l) => l > level);
+        if (ahead.length === 0) {
+            return null;
+        }
+        const next = Math.min(...ahead);
+        return { level: next, star: rules.flower_star_levels.indexOf(next) >= 0, bonus: rules.flower_bonus_levels.indexOf(next) >= 0 };
     }
 
     /** 一个 buff 的数值（精华和金币是「多几个」，时间是「缩短百分之几」） */
@@ -216,18 +300,109 @@ export class Game {
         return { stage: 'growing', flowerId: p.flower_id, progress: Math.max(0, Math.min(1, progress)), remainMs: remain };
     }
 
-    /** 仓库里的花够不够交这张订单 */
+    /** 库存里的花艺，多的排前面 */
+    arrangements(): ArrangementStack[] {
+        const list = this.state ? this.state.arrangements.slice() : [];
+        return list.sort((a, b) => b.qty - a.qty || (arrangementKey(a) < arrangementKey(b) ? -1 : 1));
+    }
+
+    /** 库存里这种花艺有几个 */
+    arrangementStock(a: Arrangement): number {
+        const key = arrangementKey(a);
+        const found = this.state && this.state.arrangements.find((x) => arrangementKey(x) === key);
+        return found ? found.qty : 0;
+    }
+
+    /** 一个花艺值多少金币：三朵花的价值之和 × 花瓶的百分比，四舍五入。花瓶或花对不上时为 0 */
+    arrangementPrice(a: Arrangement): number {
+        const vase = this.vaseById.get(a.vase_id);
+        if (!vase) {
+            return 0;
+        }
+        let sum = 0;
+        for (let i = 0; i < vase.slots.length; i++) {
+            const f = this.byId.get(a.flowers[i]);
+            if (!f || vase.slots[i].indexOf(f.id) < 0) {
+                return 0;
+            }
+            sum += f.value;
+        }
+        return Math.floor((sum * vase.price_pct + 50) / 100);
+    }
+
+    /** 市场上一组几个 */
+    groupSize(): number {
+        return this.config ? this.config.rules.market_group_size : 12;
+    }
+
+    /** 市场上一组的售价 */
+    groupPrice(a: Arrangement): number {
+        return this.arrangementPrice(a) * this.groupSize();
+    }
+
+    /** 仓库里的花现在够插几个这种花艺 */
+    canArrange(a: Arrangement): number {
+        if (this.vaseStatus(a.vase_id).kind !== 'ok' || this.arrangementPrice(a) === 0) {
+            return 0;
+        }
+        return Math.min(...a.flowers.map((id) => this.stock(id)));
+    }
+
+    /** 这种花艺现在自己做不做得出来：花瓶到手了，三种花都能种 */
+    makeable(a: Arrangement): boolean {
+        return this.vaseStatus(a.vase_id).kind === 'ok' && a.flowers.every((id) => this.flowerStatus(id).kind === 'ok');
+    }
+
+    /** 花艺的叫法，比如「陶土瓶：白雏菊、紫三色堇、金向日葵」里冒号后面那段 */
+    flowerNames(a: Arrangement): string {
+        return a.flowers
+            .map((id) => {
+                const f = this.byId.get(id);
+                return f ? f.name : '?';
+            })
+            .join('、');
+    }
+
+    /** 第 i 个市场位现在的样子 */
+    marketView(i: number): MarketView {
+        const slot = this.state && this.state.market[i];
+        if (!slot || slot.state === 'empty') {
+            return { stage: 'empty' };
+        }
+        const remain = slot.ready_at - this.now();
+        if (remain <= 0) {
+            return { stage: 'sold', arrangement: slot.arrangement, qty: slot.qty, price: slot.price };
+        }
+        return { stage: 'selling', arrangement: slot.arrangement, qty: slot.qty, price: slot.price, remainMs: remain };
+    }
+
+    /** 市场上有几组卖出了还没收 */
+    soldCount(): number {
+        const s = this.state;
+        if (!s) {
+            return 0;
+        }
+        const now = this.now();
+        return s.market.filter((slot) => slot.state === 'listed' && slot.ready_at <= now).length;
+    }
+
+    /** 库存里的花艺够不够交这张订单 */
     canComplete(slot: OrderSlot): boolean {
         if (slot.state !== 'open') {
             return false;
         }
-        return slot.items.every((item) => this.stock(item.flower_id) >= item.qty);
+        return slot.items.every((item) => this.arrangementStock(item.arrangement) >= item.qty);
     }
 
-    /** 开了升星没有 */
-    starsOpen(): boolean {
-        return !!this.state && !!this.config && this.state.level >= this.config.rules.star_level;
+    /** 玩家的等级够不够给花升级 */
+    upgradesOpen(): boolean {
+        return !!this.state && !!this.config && this.state.level >= this.config.rules.flower_upgrade_level;
     }
+}
+
+/** 两个花艺是不是同一种，比这个字符串 */
+export function arrangementKey(a: Arrangement): string {
+    return a.vase_id + ':' + a.flowers.join(',');
 }
 
 /** 12345 → 1.2万，够用就行 */
