@@ -49,7 +49,7 @@ struct Cli {
     /// 报给服务端的客户端版本
     #[arg(long, default_value = "1.0.0")]
     client_version: String,
-    /// 不打印升级、买地、解锁、升星
+    /// 不打印升级、买地、买市场位、花瓶、解锁、升星
     #[arg(long, short)]
     quiet: bool,
 }
@@ -61,11 +61,14 @@ enum Kind {
     /// 8、10……22 点各上线一次
     #[value(name = "2h")]
     TwoHours,
+    /// 每天玩 2 小时：8:00、12:30、18:30、22:00 各玩半小时
+    #[value(name = "2h-a-day")]
+    TwoHoursADay,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Until {
-    /// 到升星等级并升了第一颗星
+    /// 到能给花升级的等级，并且把一种花升出了第一颗星
     Star,
     /// 所有花都能种
     All,
@@ -86,6 +89,7 @@ async fn main() -> ExitCode {
         player: match cli.player {
             Kind::Online => Player::always_online(),
             Kind::TwoHours => Player::every_two_hours(),
+            Kind::TwoHoursADay => Player::two_hours_a_day(),
         },
         goal: match cli.until {
             Until::Star => Goal::FirstStar,
@@ -101,10 +105,11 @@ async fn main() -> ExitCode {
     match bot::run(&opts).await {
         Ok(s) => {
             println!(
-                "玩了 {:.2} 天：{} 级，{} 块地，{} 颗星；发了 {} 个操作，被拒绝 {} 个，断线重连 {} 次，被挤下线 {} 次",
+                "玩了 {:.2} 天：{} 级，{} 块地，{} 个市场位，{} 颗星；发了 {} 个操作，被拒绝 {} 个，断线重连 {} 次，被挤下线 {} 次",
                 s.days,
                 s.state.level,
                 s.state.plots.len(),
+                s.state.market.len(),
                 s.state
                     .flowers
                     .values()

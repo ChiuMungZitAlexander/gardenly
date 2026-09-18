@@ -21,7 +21,7 @@ use crate::client::{Closed, Conn, Http};
 /// 玩到什么时候
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Goal {
-    /// 到升星等级并且升了第一颗星
+    /// 到能给花升级的等级，并且把一种花升出了第一颗星
     FirstStar,
     /// 所有花都能种了（已经下架的不算）
     AllFlowers,
@@ -47,7 +47,7 @@ pub struct Options {
     pub drop_every: Option<u64>,
     /// 每发这么多个操作，就在「另一台设备」上登录一次，把自己挤下线，再用新令牌连回来
     pub relogin_every: Option<u64>,
-    /// 把升级、买地、解锁、升星打印出来
+    /// 把升级、买地、买市场位、花瓶、解锁、升星打印出来
     pub verbose: bool,
 }
 
@@ -73,6 +73,8 @@ const MAX_SAME_REFUSAL: usize = 5;
 const MAX_FOREIGN_KICKS: u64 = 3;
 /// 服务端还没导入配置（4503）时最多等几次
 const MAX_NOT_READY: u32 = 10;
+/// 被限速以后歇多久再发
+const RATE_LIMIT_PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// 照 `opts` 玩，直到达成目标
 pub async fn run(opts: &Options) -> anyhow::Result<Summary> {
@@ -100,10 +102,11 @@ pub async fn run(opts: &Options) -> anyhow::Result<Summary> {
     while !bot.reached(&game, start) {
         if day(game.now) > opts.max_days {
             bail!(
-                "玩了 {:.1} 天还没达成目标：{} 级，{} 块地，{} 颗星",
+                "玩了 {:.1} 天还没达成目标：{} 级，{} 块地，{} 个市场位，{} 颗星",
                 day(game.now),
                 game.state.level,
                 game.state.plots.len(),
+                game.state.market.len(),
                 stars(&game.state)
             );
         }
@@ -114,7 +117,8 @@ pub async fn run(opts: &Options) -> anyhow::Result<Summary> {
 
         let config = &bot.config.1;
         let next_visit = opts.player.next_visit_after(arrived);
-        let op = match next_action(&game.state, config, game.now, next_visit) {
+        let visit_at = |t| opts.player.visit_at(t);
+        let op = match next_action(&game.state, config, game.now, &visit_at) {
             Some(action) => op_for(&action),
             None if opts.goal == Goal::OneVisit => break,
             None => {
@@ -145,6 +149,11 @@ pub async fn run(opts: &Options) -> anyhow::Result<Summary> {
                 bot.fresh_token = true;
             }
             match conn.call(op.clone()).await {
+                // 发得太快被限速（没开开发工具的服务端每秒只收 10 个操作）：歇一下再接着来
+                Ok(reply) if reply["code"] == "rate_limited" => {
+                    tokio::time::sleep(RATE_LIMIT_PAUSE).await;
+                    continue;
+                }
                 Ok(reply) => {
                     game = Game::from_message(&reply)?;
                     if reply["ok"] == true {
@@ -277,7 +286,9 @@ impl Bot<'_> {
         let config = &self.config.1;
         let state = &game.state;
         match self.opts.goal {
-            Goal::FirstStar => state.level >= config.rules().star_level && stars(state) > 0,
+            Goal::FirstStar => {
+                state.level >= config.rules().flower_upgrade_level && stars(state) > 0
+            }
             Goal::AllFlowers => config.flowers().iter().all(|f| {
                 matches!(
                     state.flower_status(config, &f.id, game.now),
@@ -312,11 +323,27 @@ pub fn op_for(action: &Action) -> Value {
     match action {
         Action::Harvest { plot } => json!({ "op": "harvest", "plot": plot }),
         Action::ResolveReroll { replace } => json!({ "op": "resolve_reroll", "replace": replace }),
-        Action::CompleteOrder { slot } => json!({ "op": "order_complete", "slot": slot }),
+        Action::MarketCollect { slot } => json!({ "op": "market_collect", "slot": slot }),
+        Action::UnlockVase { vase_id } => json!({ "op": "unlock_vase", "vase_id": vase_id }),
         Action::UnlockFlower { flower_id } => {
             json!({ "op": "unlock_flower", "flower_id": flower_id })
         }
-        Action::StarUp { flower_id } => json!({ "op": "star_up", "flower_id": flower_id }),
+        Action::RejectOrder { slot } => json!({ "op": "order_reject", "slot": slot }),
+        Action::CompleteOrder { slot } => json!({ "op": "order_complete", "slot": slot }),
+        Action::MarketList { slot, arrangement } => json!({
+            "op": "market_list",
+            "slot": slot,
+            "vase_id": arrangement.vase_id,
+            "flowers": arrangement.flowers,
+        }),
+        Action::Arrange { arrangement, qty } => json!({
+            "op": "arrange",
+            "vase_id": arrangement.vase_id,
+            "flowers": arrangement.flowers,
+            "qty": qty,
+        }),
+        Action::LevelUp { flower_id } => json!({ "op": "level_up", "flower_id": flower_id }),
+        Action::BuyMarketSlot => json!({ "op": "buy_market_slot" }),
         Action::BuyPlot => json!({ "op": "buy_plot" }),
         Action::Reroll { flower_id, slot } => {
             json!({ "op": "reroll", "flower_id": flower_id, "slot": slot })
@@ -332,7 +359,7 @@ fn stars(state: &PlayerState) -> usize {
     state.flowers.values().map(|f| f.buffs.len()).sum()
 }
 
-/// 打印升级、买地、解锁、升星
+/// 打印升级、买地、买市场位、花瓶、解锁、升星
 fn print_changes(
     before: &PlayerState,
     after: &PlayerState,
@@ -345,6 +372,14 @@ fn print_changes(
     }
     if after.plots.len() > before.plots.len() {
         println!("第 {day:.2} 天：有 {} 块地了", after.plots.len());
+    }
+    if after.market.len() > before.market.len() {
+        println!("第 {day:.2} 天：有 {} 个市场位了", after.market.len());
+    }
+    for v in config.vases() {
+        if after.has_vase(config, &v.id) && !before.has_vase(config, &v.id) {
+            println!("第 {day:.2} 天：有{}了", v.name);
+        }
     }
     for f in config.flowers() {
         let ok = |s: &PlayerState| s.flower_status(config, &f.id, now) == FlowerStatus::Ok;

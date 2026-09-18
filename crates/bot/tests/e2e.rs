@@ -1,5 +1,5 @@
 //! 端到端：起一个真的服务端（开着开发工具），机器人用测试账号从新号开始，
-//! 通过 WebSocket 一路玩到 20 级、升第一颗星，中途故意断线、被挤下线。
+//! 通过 WebSocket 一路玩到 20 级、给花升出第一颗星，中途故意断线、被挤下线。
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -89,6 +89,17 @@ async fn plays_from_a_new_account_to_the_first_star(db: PgPool) {
     assert!(s.state.level >= 20, "{}", s.state.level);
     let stars: usize = s.state.flowers.values().map(|f| f.buffs.len()).sum();
     assert!(stars >= 1);
+    // 一路上花瓶都买了，花艺在市场上卖过，市场位也多买了
+    let config = content::load_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    for v in config.vases() {
+        assert!(s.state.has_vase(&config, &v.id), "{}", v.id);
+    }
+    assert!(
+        s.state.market.len() > config.rules().market_start_slots,
+        "{} 个市场位",
+        s.state.market.len()
+    );
     assert!(s.reconnects >= 3, "{} reconnects", s.reconnects);
     assert!(s.kicks >= 2, "{} kicks", s.kicks);
     println!("{s:?}");

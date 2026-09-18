@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use anyhow::{Context, anyhow, bail};
-use engine::{Config, Flower, Rules};
+use engine::{Config, Flower, Rules, Vase};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Url;
 use serde::Deserialize;
@@ -66,6 +66,7 @@ impl Http {
             level_xp: Vec<i64>,
             plot_costs: BTreeMap<usize, i64>,
             flowers: Vec<Flower>,
+            vases: Vec<Vase>,
         }
         let res = self
             .client
@@ -74,8 +75,14 @@ impl Http {
             .await
             .context("拿配置")?;
         let view: View = serde_json::from_value(check(res).await.context("拿配置")?)?;
-        let config = Config::new(view.rules, view.flowers, view.level_xp, view.plot_costs)
-            .map_err(|e| anyhow!("服务端的配置有问题：{e}"))?;
+        let config = Config::new(
+            view.rules,
+            view.flowers,
+            view.vases,
+            view.level_xp,
+            view.plot_costs,
+        )
+        .map_err(|e| anyhow!("服务端的配置有问题：{e}"))?;
         Ok((view.version, config))
     }
 
