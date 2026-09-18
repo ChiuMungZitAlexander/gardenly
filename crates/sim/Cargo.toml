@@ -15,5 +15,8 @@ clap.workspace = true
 content.workspace = true
 engine.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

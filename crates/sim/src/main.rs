@@ -1,7 +1,7 @@
 //! garden-sim：数值模拟，在仓库根目录运行。
 //!
 //! ```text
-//! garden-sim                         两种玩家各跑 5 个种子、40 天，输出 Markdown 报告
+//! garden-sim                         三种玩家各跑 5 个种子、40 天，输出 Markdown 报告
 //! garden-sim --days 60 --seeds 10
 //! garden-sim --content 别的目录      用另一套花和数值
 //! ```
@@ -45,18 +45,22 @@ fn main() -> ExitCode {
     let start = start_of_play(&config);
     // 每次模拟互不相干，各开一个线程
     let groups: Vec<Vec<_>> = std::thread::scope(|scope| {
-        [Player::always_online(), Player::every_two_hours()]
-            .map(|player| {
-                (1..=cli.seeds)
-                    .map(|seed| {
-                        let (config, player) = (&config, player.clone());
-                        scope.spawn(move || simulate(config, &player, start, cli.days, seed))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .into_iter()
-            .map(|handles| handles.into_iter().map(|h| h.join().unwrap()).collect())
-            .collect()
+        [
+            Player::always_online(),
+            Player::every_two_hours(),
+            Player::two_hours_a_day(),
+        ]
+        .map(|player| {
+            (1..=cli.seeds)
+                .map(|seed| {
+                    let (config, player) = (&config, player.clone());
+                    scope.spawn(move || simulate(config, &player, start, cli.days, seed))
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .map(|handles| handles.into_iter().map(|h| h.join().unwrap()).collect())
+        .collect()
     });
     if cli.json {
         print!("{}", report::json(&config, &groups));

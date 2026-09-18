@@ -2028,6 +2028,7 @@ dependencies = [
  "clap",
  "content",
  "engine",
+ "serde_json",
 ]
 
 [[package]]
