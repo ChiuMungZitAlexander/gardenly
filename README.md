@@ -1,22 +1,37 @@
 # 梦幻花园
 
-种花、浇水、收获、交订单的养成游戏。玩法规则只在服务端运行，客户端只发操作。
+种花、浇水、收获，把花插成花艺，拿去市场卖或者交订单的养成游戏。玩法规则只在服务端运行，客户端只发操作。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `crates/engine` | 玩法规则：播种、浇水、收获、仓库、订单、升级、解锁、买地、升星。纯函数，时间和随机数由外面传入 |
+| `crates/engine` | 玩法规则：播种、浇水、收获、仓库、花瓶和插花、市场、订单、升级、解锁、买地、给花升级。纯函数，时间和随机数由外面传入 |
 | `crates/content` | 读 `content/` 里的 yaml 并校验 |
 | `crates/server` | 游戏服务端：axum（HTTP + WebSocket）+ sqlx（PostgreSQL） |
 | `crates/admin` | `garden-admin` 管理命令：校验、导入花和数值，建测试账号，改最低客户端版本 |
-| `crates/sim` | `garden-sim` 数值模拟：两种玩家直接用 engine 玩几十天，和节奏目标比 |
+| `crates/sim` | `garden-sim` 数值模拟：三种玩家直接用 engine 玩几十天，和节奏目标比 |
 | `crates/bot` | `garden-bot` 机器人：像玩家一样通过 WebSocket 玩，做端到端测试 |
 | `client/` | 客户端：Cocos Creator 3.8.8 工程，先做网页版 |
 | `migrations/` | 数据库表结构 |
 | `Dockerfile` | 服务端镜像，部署到 Railway 用 |
 | `content/flowers/*.yaml` | 每朵花一个文件 |
-| `content/rules.yaml` | 全局数值、每级经验、地价 |
+| `content/vases/*.yaml` | 每个花瓶一个文件：三个槽位各能插哪三种花 |
+| `content/rules.yaml` | 全局数值、每级经验、地价、市场位的价钱 |
+
+## 玩法
+
+- 种花：播种、浇水（耗水，水自己慢慢恢复）、等它成熟、收获。收获的花进仓库，另外给一点金币、经验和这种花的精华。
+- 插花：一个花瓶有三个槽位，每个槽位只能插固定的三种花里的一种，所以一个花瓶能插出 27 种花艺。
+  花艺进库存，没有上限，不能拆回花。第一个花瓶开局就有，后面的到了等级用花币买；
+  每个槽位的第一种花跟着花瓶就能种，另外两种到了等级用花币解锁。
+- 市场：12 个一样的花艺是一组，一个市场位上架一组，2 小时后卖出，玩家自己来收金币，金币主要从这里来。
+  没卖出之前可以下架，但这一组花艺作废，也不给金币。市场位开局 2 个，最多 6 个，其余用金币买。
+- 订单：同时有 3 张，每张要一两种花艺各几个，给花币（只有订单给）、少量金币和经验。
+  交单或者拒绝以后，这个位置过一会儿来新订单。少数订单会要一朵等级到了、还没解锁的花。
+- 花的等级：每种花从 1 级升到 20 级，每一级都要这种花的精华和金币。10、13、16 级各得一颗星，
+  每颗星开一个 buff 位、随机一个 buff（之后可以花金币刷新）；10、16、20 级每次收获各多收 1 朵。
+- 金币还用来买地（开局 4 块，最多 64 块）。
 
 ## 本地开发
 
@@ -48,29 +63,52 @@ cargo run -p garden-admin -- import             # 写入数据库，配置版本
 ```
 
 - 改已有的花会先列出改了哪些字段，确认后加 `--allow-change` 再运行才会写入。
-- 库里有、文件里没有的花不会被删除，只会提示。
+- 库里有、文件里没有的花和花瓶不会被删除，只会提示。花瓶的规则和花一样：改已有的要加 `--allow-change`。
+- 每朵花都要至少在一个花瓶的槽位里，不然校验不过（种出来没处用）。
 - 花的时间要带时区，如 `2026-12-01T00:00:00+08:00`。
 
 改数值之前先跑数值模拟，看节奏有没有对上目标：
 
 ```bash
-cargo run --release -p sim               # 两种玩家各 5 个种子、40 天，输出 Markdown 报告
+cargo run --release -p sim               # 三种玩家各 5 个种子、40 天，输出 Markdown 报告
 cargo run --release -p sim -- --days 60 --seeds 10
 cargo run --release -p sim -- --json     # 输出每天的数据，给调数值的脚本用
 ```
 
-- 「一直在线」：8 点到 24 点每 5 分钟上线一次；「每 2 小时」：8、10……22 点各上线一次。
-- 模拟玩家用贪心策略：先收获、交单、解锁、升星、买地，再浇水、播种（先种订单缺的花，再种库存最少的花）。订单从不拒绝。
+- 「一直在线」：8 点到 24 点每 5 分钟上线一次；「每 2 小时」：8、10……22 点各上线一次；
+  「每天 2 小时」：8:00、12:30、18:30、22:00 各玩半小时，这半小时里每分钟动一次手。
+- 模拟玩家用贪心策略（`crates/sim/src/strategy.rs` 开头有完整的顺序）：收获、收市场的金币、
+  用花币买花瓶和花、交订单、上架、插花、给花升级、买市场位和地，再浇水、播种。
+  花艺先供市场，剩下的做订单；只有等级到了、花瓶还没买的时候倒过来，先做订单攒花币。
+  下线前种慢而值钱的花，在线时种赶得上卖的花。种不了的订单直接拒绝。
 - 同一个种子每次结果都一样，方便对比改数前后。
 
-现在的 16 朵花按同一套公式算，再取两位有效数字。加新花时照着算，再跑一遍模拟：
+现在的节奏（模拟的中位数）：
+
+| | 一直在线 | 每 2 小时 | 每天 2 小时 |
+|---|---|---|---|
+| 第 2 个花瓶 | 15 分钟 | 6 小时 | 11 分钟 |
+| 第 3 个花瓶 | 10 小时 | 4.3 天 | 2.2 天 |
+| 第 3、第 4 个市场位 | 5.5 小时、1.6 天 | 5.6 天、9.2 天 | 2.5 天、6.5 天 |
+| 到 20 级（能给花升级） | 3 天 | 8.5 天 | 10 天 |
+| 买齐 64 块地 | 18 天 | 26 天 | 45 天 |
+
+现在是 9 种花、每种 3 个颜色，一共 27 朵，分在 3 个花瓶里。同一种花的三个颜色数值一样，
+只有解锁等级和花币不同。数值按同一套公式算，再取两位有效数字。加新花时照着算，再跑一遍模拟：
 
 - 成熟时间：丁 1–10 分钟，丙 15–40 分钟，乙 1–3 小时，甲 4–8 小时。
-- 订单价 `order_price` ≈ 5 × 成熟分钟数^0.6 × 等级系数（丁 1、丙 1.15、乙 1.3、甲 1.5）。长得慢的花每小时赚得少一些，但适合不常上线的人。
-- 收获金币 `harvest_coins` 和经验 `xp`：订单价的 10%，至少 1。精华 `essence`：订单价 ÷ 5，至少 1。
-- 升星：精华都是 1500 / 4000 / 8000，金币是订单价的 20 / 60 / 160 倍；刷新 buff 是一星金币的 1.5 倍。
+- 每朵的价值 `value` ≈ 3.75 × 成熟分钟数^0.6 × 等级系数（丁 1、丙 1.15、乙 1.3、甲 1.5）。长得慢的花每小时赚得少一些，但适合不常上线的人。
+- 每次收获 `harvest_qty` 都是 2 朵。收获金币 `harvest_coins` 和经验 `xp`：`value` ÷ 7.5，至少 1。精华 `essence`：`value` ÷ 3.75，至少 1。
+- 花艺的单价 = 三朵花的 `value` 之和 × 花瓶的 `price_pct`（现在三个花瓶是 100%、110%、120%），一组卖 12 个的钱。
+- 订单按它要的花艺的总价给：花币 30%、金币 25%、经验 10%；在市场上卖出一组，另给售价 10% 的经验。
+- 花的升级写在 `upgrades` 里，一段一段给：升到 10、13、16、20 级这四段，精华一共是 1500 / 4000 / 8000 / 16000，
+  金币大约是 `value` 的 27 / 80 / 210 / 530 倍，段里每一级平摊。刷新 buff 是第一段金币的 1.5 倍。
 - buff：精华是 `essence` 的 1–5 倍，金币是 `harvest_coins` 的 25%、50%、75%、100%、150%。
-- 解锁等级和花币按「每 2 小时」的玩家定：丁第一天就都能种，之后丙每朵大约攒 5 天花币，乙 10 天，甲 20 天。
+- 花币：第 2 个花瓶要随便玩十几分钟就买得起（3 级、60 花币），第 3 个按「每天 2 小时」的玩家第 2–3 天买到定（10 级、1500 花币）；
+  颜色从 20 花币到 3000 花币，越贵的花越贵，大约是交 1 到 16 张同档订单的花币。
+- 每级经验 `level_xp` 和地价 `plot_costs` 是拟合出来的：经验让「每 2 小时」的玩家 8.5 天到 20 级，
+  地价让「一直在线」的玩家 18 天买齐。动了花的价值、花瓶或者市场以后，这两张表要重新拟合。
+- 市场位的价钱 `market_slot_costs` 按「每天 2 小时」的玩家定：一周左右买到第 3、第 4 个。
 
 ## 登录
 
@@ -105,14 +143,14 @@ cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 24681
 
 ## 游戏连接
 
-客户端先 `GET /api/config` 拿整套配置（花、全局数值、每级经验、地价）。响应带 ETag，
+客户端先 `GET /api/config` 拿整套配置（花、花瓶、全局数值、每级经验、地价）。响应带 ETag，
 下次带上 `If-None-Match`，配置没变就是 304，可以用缓存。
 
 然后连 WebSocket：`GET /ws?token=<登录令牌>&client_version=<主.次.修订>`。消息都是 JSON 文本。
 
 ```text
 ← {"push": "hello", "server_now": 1765270000000, "config_version": 3, "account": {…}, "state": {…}}
-→ {"id": 1, "op": "plant", "plot": 0, "flower_id": "daisy"}
+→ {"id": 1, "op": "plant", "plot": 0, "flower_id": "daisy_white"}
 ← {"re": 1, "ok": true, "server_now": …, "result": null, "state": {…}}
 → {"id": 2, "op": "harvest", "plot": 0}
 ← {"re": 2, "ok": false, "code": "not_grown", "msg": "还没成熟", "server_now": …, "state": {…}}
@@ -121,7 +159,10 @@ cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 24681
 - `id` 是客户端自己编的非负整数，回复里的 `re` 就是它。
 - 每个回复和大多数推送都带完整的 `state`，客户端直接整个换掉，不用自己算。
   `state` 里除了存档，还有现在的水量 `water_now`、下一滴水的时间 `next_water_at`、
-  升级还差的经验 `xp_to_next`、下一块地 `next_plot`。
+  升级还差的经验 `xp_to_next`、下一块地 `next_plot`、下一个市场位 `next_market_slot`。
+  存档里 `vases` 是买下的花瓶，`arrangements` 是花艺库存（`[{vase_id, flowers, qty}]`），
+  `market` 是市场位（`{state: "empty"}` 或者 `{state: "listed", arrangement, qty, price, listed_at, ready_at}`），
+  每种花的等级在 `flowers.<花>.level`。
 - 倒计时按 `server_now` 和本机时间的差来算，不要直接用本机时间。
 - 断线重连后以 `hello` 里的状态为准，**不要自动重发没收到回复的操作**，免得重复扣钱。
 - 每条连接每秒最多 10 个操作，超了回 `rate_limited`（开了开发工具时不限）。
@@ -135,11 +176,17 @@ cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 24681
 | `harvest` | `plot` | 这次得到的 `qty` `coins` `essence` `xp` |
 | `unlock_flower` | `flower_id` | null |
 | `buy_plot` | | null |
-| `star_up` | `flower_id` | 新星位的 buff `{type, tier}` |
+| `level_up` | `flower_id` | 升到的 `level`；这一级得了星的话，`buff` 是新星位的 `{type, tier}`，否则是 null |
 | `reroll` | `flower_id`, `slot` | 刷出来的 buff，等 `resolve_reroll` |
 | `resolve_reroll` | `replace` | null |
 | `order_complete` | `slot` | 拿到的 `coins` `flower_coins` `xp` |
 | `order_reject` | `slot` | null |
+| `unlock_vase` | `vase_id` | null，用花币买花瓶 |
+| `arrange` | `vase_id`, `flowers`, `qty` | null；`flowers` 是三个槽位各插哪朵花，`qty` 是插几个 |
+| `market_list` | `slot`, `vase_id`, `flowers` | 这一组的售价 `price`；从库存扣一组（12 个） |
+| `market_collect` | `slot` | 拿到的 `coins` `xp`；卖出以后才能收 |
+| `market_cancel` | `slot` | null；下架还没卖出的一组，花艺作废，不给金币 |
+| `buy_market_slot` | | null |
 
 `plot` 和 `slot` 都从 0 数。被规则拒绝时 `ok` 是 false，`code` 是给程序看的，`msg` 是给玩家看的中文；
 看不懂的请求回 `bad_request`，服务端出错回 `internal`。
@@ -150,11 +197,12 @@ cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 24681
 |---|---|---|
 | `hello` | 刚连上 | 是 |
 | `plot_ready` | 有花熟了，`plots` 是哪几块地 | 否，存档没变 |
+| `market_sold` | 市场上有一组卖出了，`slots` 是哪几个市场位 | 否，存档没变 |
 | `order_arrived` | 订单位冷却完来了新订单，`slots` 是哪几个位置 | 是 |
 | `config_changed` | 导入了新配置，客户端要重新拿 `/api/config` | 是 |
 | `kicked` / `update_required` | 连接马上要被关掉，`msg` 是原因 | 否 |
 
-客户端收到状态时已经熟了的花、已经来了的订单不会再推。
+客户端收到状态时已经熟了的花、已经卖出的组、已经来了的订单不会再推。
 
 服务端关连接用的关闭码：
 
@@ -190,17 +238,20 @@ cargo run -p garden-admin -- min-client-version 1.2.0   # 改：低于 1.2.0 的
 cargo run -p garden-admin -- test-account --phone "+1 555 010 0100" --code 246810
 DEV_TOOLS=true cargo run --release -p server
 # 另开一个终端
-cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810                 # 一直在线，玩到第一颗星
+cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810                 # 一直在线，玩到给花升出第一颗星
 cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810 --player 2h --until days --days 7
 cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810 --until all      # 玩到所有花都能种
 ```
 
-- 一路打印升级、买地、解锁、升星，最后打印一共发了几个操作、被拒绝几个；有被拒绝的就算失败。
+- 一路打印升级、买地、买市场位、花瓶、解锁、升星，最后打印一共发了几个操作、被拒绝几个；有被拒绝的就算失败。
+- `--player` 选作息：`online`（一直在线，默认）、`2h`（每 2 小时）、`2h-a-day`（每天 2 小时）。
 - `--drop-every 500`：每 500 个操作故意断一次线（发完不等回复就断），重连后按服务端的状态接着玩。
 - `--relogin-every 1000`：每 1000 个操作在「另一台设备」上登录一次，把自己挤下线，再用新令牌连回来。
 - 快进对所有玩家生效，别和手测用同一个库。
 - `--until visit`：只上线一次，做完能做的就停，不快进时间，服务端不用开开发工具，可以拿来检查线上。
-- `cargo test` 里有同样的端到端测试：起一个服务端，机器人一直在线玩到 20 级、升第一颗星，中途断线、被挤下线。
+  没开开发工具的服务端会限速，机器人被限速了会歇半秒再接着发。
+- `cargo test` 里有同样的端到端测试：起一个服务端，机器人一直在线玩到 20 级、给花升出第一颗星，
+  一路上买花瓶、插花、上架、交订单、买市场位，中途断线、被挤下线。
 
 ## 客户端
 
@@ -257,10 +308,19 @@ cargo run --release -p bot -- --phone "+1 555 010 0100" --code 246810 --until al
 
 ## 数据库
 
-表结构在 `migrations/0001_init.sql`，服务端启动时自动执行。正式环境第一次部署之前直接改这个文件；部署之后只追加新的迁移文件。
+表结构在 `migrations/` 里，一个文件一步，服务端启动时按文件名的顺序自动执行没执行过的。
+已经部署过的迁移文件不能再改，改表结构只能加新的迁移文件。
 
-改过 `0001_init.sql` 后，已经建过表的本地库启动时会报 `migration 1 was previously applied but has been modified`，
-要把本地库清掉重建（里面的账号和存档会没有）：
+`0002_vases_market.sql`（花瓶、花艺、市场、花的等级）顺带清空了存档和配置：花整个换了一批，
+旧存档对不上，当时线上也只有测试账号。账号还在，下次连上就是新玩家；
+配置清空以后服务端回 4503，要重新导入一次：
+
+```bash
+cargo run -p garden-admin -- import                 # 本地
+railway ssh -- garden-admin import                  # 线上
+```
+
+想把本地库整个清掉重来（账号也没有了）：
 
 ```bash
 docker compose down -v && docker compose up -d db   # 用 docker compose 起的库
@@ -309,6 +369,6 @@ Railway 看到 Dockerfile 就用它构建，main 每次更新都会自动重新�
 
 之后改了花和数值，等 Railway 部署完，再跑一次 `railway ssh -- garden-admin import --dry-run` 和 `import`。
 
-- 线上有了玩家数据以后，`migrations/0001_init.sql` 就不能再改了，改表结构只能加新的迁移文件。
+- 已经部署过的迁移文件不能再改，改表结构只能加新的迁移文件。
 - Railway 的 Postgres 默认只能从内网连。想从 Mac 上直接连库，在 Postgres 服务的 Settings → Networking 里打开
   Public Access，用它的 `DATABASE_PUBLIC_URL`（走公网的流量要收费）。
