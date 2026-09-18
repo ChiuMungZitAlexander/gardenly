@@ -26,16 +26,36 @@ pub enum ActionError {
     NotEnoughEssence,
     NotEnoughStock,
     PlotsMaxed,
-    /// 等级不够升星；level 是开放升星的等级
-    StarsLocked {
+    /// 玩家等级不够，还不能给花升级；level 是开放的等级
+    UpgradesLocked {
         level: i64,
     },
-    MaxStars,
+    MaxFlowerLevel,
     NoBuffInSlot,
     RerollPending,
     NoPendingReroll,
     NoSuchOrderSlot,
     OrderCoolingDown,
+    UnknownVase,
+    /// 等级不够拿这个花瓶；level 是要求的等级
+    VaseLocked {
+        level: i64,
+    },
+    /// 等级够了，还要花花币买这个花瓶
+    VaseNotBought,
+    VaseAlreadyOwned,
+    /// 这种花要先有能插它的花瓶
+    FlowerNeedsVase,
+    /// 这朵花不能插在这个槽位
+    WrongFlowerForSlot,
+    BadQuantity,
+    NotEnoughArrangements,
+    NoSuchMarketSlot,
+    MarketSlotBusy,
+    MarketSlotEmpty,
+    NotSoldYet,
+    AlreadySold,
+    MarketSlotsMaxed,
 }
 
 impl ActionError {
@@ -59,13 +79,27 @@ impl ActionError {
             ActionError::NotEnoughEssence => "not_enough_essence",
             ActionError::NotEnoughStock => "not_enough_stock",
             ActionError::PlotsMaxed => "plots_maxed",
-            ActionError::StarsLocked { .. } => "stars_locked",
-            ActionError::MaxStars => "max_stars",
+            ActionError::UpgradesLocked { .. } => "upgrades_locked",
+            ActionError::MaxFlowerLevel => "max_flower_level",
             ActionError::NoBuffInSlot => "no_buff_in_slot",
             ActionError::RerollPending => "reroll_pending",
             ActionError::NoPendingReroll => "no_pending_reroll",
             ActionError::NoSuchOrderSlot => "no_such_order_slot",
             ActionError::OrderCoolingDown => "order_cooling_down",
+            ActionError::UnknownVase => "unknown_vase",
+            ActionError::VaseLocked { .. } => "vase_locked",
+            ActionError::VaseNotBought => "vase_not_bought",
+            ActionError::VaseAlreadyOwned => "vase_already_owned",
+            ActionError::FlowerNeedsVase => "flower_needs_vase",
+            ActionError::WrongFlowerForSlot => "wrong_flower_for_slot",
+            ActionError::BadQuantity => "bad_quantity",
+            ActionError::NotEnoughArrangements => "not_enough_arrangements",
+            ActionError::NoSuchMarketSlot => "no_such_market_slot",
+            ActionError::MarketSlotBusy => "market_slot_busy",
+            ActionError::MarketSlotEmpty => "market_slot_empty",
+            ActionError::NotSoldYet => "not_sold_yet",
+            ActionError::AlreadySold => "already_sold",
+            ActionError::MarketSlotsMaxed => "market_slots_maxed",
         }
     }
 }
@@ -91,13 +125,29 @@ impl fmt::Display for ActionError {
             ActionError::NotEnoughEssence => "精华不够",
             ActionError::NotEnoughStock => "仓库里的花不够",
             ActionError::PlotsMaxed => "土地已经买满了",
-            ActionError::StarsLocked { level } => return write!(f, "{level} 级开放升星"),
-            ActionError::MaxStars => "已经满星了",
+            ActionError::UpgradesLocked { level } => {
+                return write!(f, "{level} 级开放给花升级");
+            }
+            ActionError::MaxFlowerLevel => "这种花已经满级了",
             ActionError::NoBuffInSlot => "这个星位还没有 buff",
             ActionError::RerollPending => "先决定上一次刷新的结果",
             ActionError::NoPendingReroll => "没有待选的 buff",
             ActionError::NoSuchOrderSlot => "没有这个订单位",
             ActionError::OrderCoolingDown => "新订单还没来",
+            ActionError::UnknownVase => "没有这个花瓶",
+            ActionError::VaseLocked { level } => return write!(f, "{level} 级才能拿到这个花瓶"),
+            ActionError::VaseNotBought => "还没有这个花瓶",
+            ActionError::VaseAlreadyOwned => "已经有这个花瓶了",
+            ActionError::FlowerNeedsVase => "先要有能插这种花的花瓶",
+            ActionError::WrongFlowerForSlot => "这朵花不能插在这个位置",
+            ActionError::BadQuantity => "数量不对",
+            ActionError::NotEnoughArrangements => "花艺不够",
+            ActionError::NoSuchMarketSlot => "没有这个市场位",
+            ActionError::MarketSlotBusy => "这个市场位已经有东西在卖",
+            ActionError::MarketSlotEmpty => "这个市场位是空的",
+            ActionError::NotSoldYet => "还没卖出",
+            ActionError::AlreadySold => "已经卖出了，收金币就行",
+            ActionError::MarketSlotsMaxed => "市场位已经买满了",
         };
         f.write_str(msg)
     }

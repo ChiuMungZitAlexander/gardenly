@@ -1,8 +1,10 @@
-//! 升星：每种花用自己的精华加金币最多升 3 星，每星随机一个带等级的 buff；buff 可以花金币刷新。
+//! 花的等级、星和 buff：每种花用自己的精华加金币一级一级升。
+//! 升到规定的几级时各得一颗星（最多 3 颗），每颗星随机一个带等级的 buff；
+//! 升到规定的另外几级时，每次收获各多收 1 朵。buff 可以花金币刷新。
 
 use crate::rng::{Rng, pick_index, pick_weighted};
 use crate::state::{BUFF_TYPES, MAX_STARS, TIERS};
-use crate::{ActionError, Buff, Config, PendingReroll, PlayerState, StarCost};
+use crate::{ActionError, Buff, Config, LevelCost, PendingReroll, PlayerState};
 
 /// 随机一个 buff：第一次取随机数定类型（三种各 1/3），第二次按权重定等级。
 /// 只在不低于 min_tier 的几级里按权重比例抽，刷新时用它保证不会刷出更低的等级。
@@ -25,6 +27,15 @@ pub struct BuffTotals {
     pub coins: i64,
     /// 成熟时间缩短百分之几
     pub grow_pct: i64,
+}
+
+/// 花升了一级的结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct LevelUp {
+    /// 升到了几级
+    pub level: i64,
+    /// 这一级得了一颗星时，是新开的 buff 位里随机到的 buff
+    pub buff: Option<Buff>,
 }
 
 /// 收获一次得到的东西
@@ -64,40 +75,53 @@ impl PlayerState {
         f.grow_seconds * 10 * (100 - self.buff_totals(config, flower_id).grow_pct)
     }
 
-    /// 现在收获一次这种花能得到多少（已算上金币、精华 buff）
+    /// 这种花现在几级；还没碰过的花是 1 级
+    pub fn flower_level(&self, flower_id: &str) -> i64 {
+        self.flowers.get(flower_id).map_or(1, |f| f.level)
+    }
+
+    /// 现在收获一次这种花能得到多少（已算上金币、精华 buff，和升级多收的花）
     pub fn harvest_yield(&self, config: &Config, flower_id: &str) -> Yield {
         let Some(f) = config.flower(flower_id) else {
             return Yield::default();
         };
         let t = self.buff_totals(config, flower_id);
+        let level = self.flower_level(flower_id);
+        let bonus = config
+            .rules()
+            .flower_bonus_levels
+            .iter()
+            .filter(|&&l| l <= level)
+            .count();
         Yield {
-            qty: f.harvest_qty,
+            qty: f.harvest_qty + bonus as i64,
             coins: f.harvest_coins + t.coins,
             essence: f.essence + t.essence,
             xp: f.xp,
         }
     }
 
-    /// 升下一星要多少；已满星或没有这种花时为 None
-    pub fn next_star_cost(&self, config: &Config, flower_id: &str) -> Option<StarCost> {
+    /// 这种花升下一级要多少；已满级或没有这种花时为 None
+    pub fn next_level_cost(&self, config: &Config, flower_id: &str) -> Option<LevelCost> {
         let f = config.flower(flower_id)?;
-        f.stars.get(self.buffs(flower_id).len()).copied()
+        let done = usize::try_from(self.flower_level(flower_id) - 1).ok()?;
+        f.level_costs.get(done).copied()
     }
 
-    /// 用本花精华和金币升一星，随机得到一个 buff
-    pub fn star_up(
+    /// 用本花精华和金币给这种花升一级。升到得星的等级时多开一个 buff 位，随机一个 buff
+    pub fn level_up(
         &mut self,
         config: &Config,
         flower_id: &str,
         rng: &mut impl Rng,
-    ) -> Result<Buff, ActionError> {
+    ) -> Result<LevelUp, ActionError> {
         if config.flower(flower_id).is_none() {
             return Err(ActionError::UnknownFlower);
         }
-        self.check_star_level(config)?;
+        self.check_upgrade_level(config)?;
         let cost = self
-            .next_star_cost(config, flower_id)
-            .ok_or(ActionError::MaxStars)?;
+            .next_level_cost(config, flower_id)
+            .ok_or(ActionError::MaxFlowerLevel)?;
         if self.essence(flower_id) < cost.essence {
             return Err(ActionError::NotEnoughEssence);
         }
@@ -106,12 +130,19 @@ impl PlayerState {
         }
 
         self.coins -= cost.coins;
-        let buff = roll_buff(&config.rules().tier_weights, 1, rng);
+        let rules = config.rules();
         let pf = self.flower_mut(flower_id);
         pf.essence -= cost.essence;
-        pf.buffs.push(buff);
-        debug_assert!(pf.buffs.len() <= MAX_STARS);
-        Ok(buff)
+        pf.level += 1;
+        let level = pf.level;
+        let buff = if rules.flower_star_levels.contains(&level) && pf.buffs.len() < MAX_STARS {
+            let buff = roll_buff(&rules.tier_weights, 1, rng);
+            pf.buffs.push(buff);
+            Some(buff)
+        } else {
+            None
+        };
+        Ok(LevelUp { level, buff })
     }
 
     /// 花金币刷新一个星位：刷出来的等级不低于原来的，先放着等玩家决定换不换
@@ -123,7 +154,7 @@ impl PlayerState {
         rng: &mut impl Rng,
     ) -> Result<Buff, ActionError> {
         let f = config.flower(flower_id).ok_or(ActionError::UnknownFlower)?;
-        self.check_star_level(config)?;
+        self.check_upgrade_level(config)?;
         if self.pending_reroll.is_some() {
             return Err(ActionError::RerollPending);
         }
@@ -162,10 +193,10 @@ impl PlayerState {
         Ok(())
     }
 
-    fn check_star_level(&self, config: &Config) -> Result<(), ActionError> {
-        let level = config.rules().star_level;
+    fn check_upgrade_level(&self, config: &Config) -> Result<(), ActionError> {
+        let level = config.rules().flower_upgrade_level;
         if self.level < level {
-            return Err(ActionError::StarsLocked { level });
+            return Err(ActionError::UpgradesLocked { level });
         }
         Ok(())
     }

@@ -1,4 +1,5 @@
 //! 地块：播种 → 浇水 → 成熟 → 收获，没浇水之前可以铲掉；还有解锁花和买地。
+//! 一种花要先有能插它的花瓶才能种（见 [`crate::VaseStatus`]）。
 
 use crate::{ActionError, Config, Millis, PlayerState, Plot, Yield};
 
@@ -15,6 +16,8 @@ pub enum FlowerStatus {
     Upcoming,
     /// 已经下架
     Ended,
+    /// 能插这种花的花瓶，玩家一个都还没有
+    NeedsVase,
     /// 配置里没有
     Unknown,
 }
@@ -27,6 +30,7 @@ impl FlowerStatus {
             FlowerStatus::Purchasable { .. } => Err(ActionError::FlowerNotUnlocked),
             FlowerStatus::Upcoming => Err(ActionError::FlowerUpcoming),
             FlowerStatus::Ended => Err(ActionError::FlowerEnded),
+            FlowerStatus::NeedsVase => Err(ActionError::FlowerNeedsVase),
             FlowerStatus::Unknown => Err(ActionError::UnknownFlower),
         }
     }
@@ -51,6 +55,13 @@ impl PlayerState {
         }
         if f.available_until.is_some_and(|until| now >= until) {
             return FlowerStatus::Ended;
+        }
+        // 哪个花瓶都不收的花（配置里留下的旧花）也算在这里：种了也没处用
+        if !config
+            .vases_with(flower_id)
+            .any(|v| self.has_vase(config, &v.id))
+        {
+            return FlowerStatus::NeedsVase;
         }
         if self.level < f.unlock_level {
             return FlowerStatus::Locked {

@@ -1,11 +1,12 @@
-//! 测试花的升星数值都一样：升星 2/5、4/10、8/20（精华/金币），刷新 3 金币，
-//! buff：精华、金币 1–5，时间 10/15/20/25/30%。5 级开放升星。
+//! 测试花的升级数值都一样：升到 2、3、4、5、6 级各要 1/2、2/5、4/10、8/20、16/40（精华/金币），
+//! 最高 6 级；3、4、5 级各得一颗星，3、5、6 级各多收 1 朵。刷新 3 金币，
+//! buff：精华、金币 1–5，时间 10/15/20/25/30%。玩家 5 级开放给花升级。
 mod common;
 
 use common::*;
 use engine::{
-    ActionError, Buff, BuffTotals, BuffType, Config, PendingReroll, PlayerState, StarCost, Yield,
-    roll_buff,
+    ActionError, Buff, BuffTotals, BuffType, Config, LevelCost, LevelUp, PendingReroll,
+    PlayerState, Yield, roll_buff,
 };
 
 const WEIGHTS: [u32; 5] = [50, 25, 15, 7, 3];
@@ -14,7 +15,11 @@ fn b(kind: BuffType, tier: u8) -> Buff {
     Buff { kind, tier }
 }
 
-/// 到了升星等级、手里有金币、fast 有 100 精华
+fn cost(essence: i64, coins: i64) -> LevelCost {
+    LevelCost { essence, coins }
+}
+
+/// 到了开放升级的等级、手里有金币、fast 有 100 精华
 fn starter() -> (Config, PlayerState) {
     let c = config();
     let mut s = fresh(&c);
@@ -22,6 +27,13 @@ fn starter() -> (Config, PlayerState) {
     s.coins = 100;
     pf(&mut s, "fast").essence = 100;
     (c, s)
+}
+
+/// 把 fast 升到 level 级；随机数都取 0.0（精华 1 级 buff）
+fn raise(c: &Config, s: &mut PlayerState, level: i64) {
+    while s.flower_level("fast") < level {
+        s.level_up(c, "fast", &mut rng_of(&[0.0])).unwrap();
+    }
 }
 
 #[test]
@@ -59,8 +71,17 @@ mod roll {
     }
 }
 
-mod star_up {
+mod level_up {
     use super::*;
+
+    #[test]
+    fn a_new_flower_is_level_1() {
+        let c = config();
+        let s = fresh(&c);
+        assert_eq!(s.flower_level("fast"), 1);
+        assert_eq!(s.flower_level("never_seen"), 1);
+        assert_eq!(s.next_level_cost(&c, "fast"), Some(cost(1, 2)));
+    }
 
     #[test]
     fn is_refused_below_the_open_level_and_charges_nothing() {
@@ -68,8 +89,8 @@ mod star_up {
         s.level = 4;
         let before = s.clone();
         assert_eq!(
-            s.star_up(&c, "fast", &mut rng_of(&[0.0])),
-            Err(ActionError::StarsLocked { level: 5 })
+            s.level_up(&c, "fast", &mut rng_of(&[0.0])),
+            Err(ActionError::UpgradesLocked { level: 5 })
         );
         assert_eq!(s, before);
     }
@@ -77,70 +98,162 @@ mod star_up {
     #[test]
     fn works_with_exactly_enough_essence_and_coins() {
         let (c, mut s) = starter();
-        pf(&mut s, "fast").essence = 2;
-        s.coins = 5;
+        pf(&mut s, "fast").essence = 1;
+        s.coins = 2;
         assert_eq!(
-            s.star_up(&c, "fast", &mut rng_of(&[0.5, 0.0])),
-            Ok(b(BuffType::Coins, 1))
+            s.level_up(&c, "fast", &mut rng_of(&[0.5, 0.0])),
+            Ok(LevelUp {
+                level: 2,
+                buff: None,
+            })
         );
+        assert_eq!(s.flower_level("fast"), 2);
         assert_eq!(s.essence("fast"), 0);
         assert_eq!(s.coins, 0);
-        assert_eq!(s.buffs("fast"), [b(BuffType::Coins, 1)]);
+        // 2 级没有星
+        assert!(s.buffs("fast").is_empty());
     }
 
     #[test]
     fn is_refused_without_enough_essence_or_coins_and_charges_nothing() {
         let (c, mut s) = starter();
-        pf(&mut s, "fast").essence = 1;
+        pf(&mut s, "fast").essence = 0;
         assert_eq!(
-            s.star_up(&c, "fast", &mut rng_of(&[0.0])),
+            s.level_up(&c, "fast", &mut rng_of(&[0.0])),
             Err(ActionError::NotEnoughEssence)
         );
-        pf(&mut s, "fast").essence = 2;
-        s.coins = 4;
+        pf(&mut s, "fast").essence = 1;
+        s.coins = 1;
         assert_eq!(
-            s.star_up(&c, "fast", &mut rng_of(&[0.0])),
+            s.level_up(&c, "fast", &mut rng_of(&[0.0])),
             Err(ActionError::NotEnoughCoins)
         );
-        assert_eq!((s.essence("fast"), s.coins), (2, 4));
-        assert!(s.buffs("fast").is_empty());
+        assert_eq!((s.essence("fast"), s.coins), (1, 1));
+        assert_eq!(s.flower_level("fast"), 1);
     }
 
     #[test]
-    fn costs_the_next_stars_price_and_stops_at_3_stars() {
+    fn a_star_level_opens_a_buff_slot_with_a_random_buff() {
+        let (c, mut s) = starter();
+        raise(&c, &mut s, 2);
+        // 3 级是第一颗星：0.5 → 金币，0.8 → 3 级
+        assert_eq!(
+            s.level_up(&c, "fast", &mut rng_of(&[0.5, 0.8])),
+            Ok(LevelUp {
+                level: 3,
+                buff: Some(b(BuffType::Coins, 3)),
+            })
+        );
+        assert_eq!(s.buffs("fast"), [b(BuffType::Coins, 3)]);
+    }
+
+    #[test]
+    fn levels_without_a_star_use_no_random_numbers() {
+        let (c, mut s) = starter();
+        // 只有一个随机数可用：升到 2 级不取随机数，否则 3 级的 buff 会变
+        let mut rng = rng_of(&[0.99, 0.0]);
+        s.level_up(&c, "fast", &mut rng).unwrap();
+        let up = s.level_up(&c, "fast", &mut rng).unwrap();
+        assert_eq!(up.buff, Some(b(BuffType::Grow, 1)));
+    }
+
+    #[test]
+    fn costs_the_next_levels_price_and_stops_at_the_top_level() {
         let (c, mut s) = starter();
         let rng = &mut rng_of(&[0.0]);
-        assert_eq!(
-            s.next_star_cost(&c, "fast"),
-            Some(StarCost {
-                essence: 2,
-                coins: 5,
-            })
-        );
-        s.star_up(&c, "fast", rng).unwrap();
-        assert_eq!(
-            s.next_star_cost(&c, "fast"),
-            Some(StarCost {
-                essence: 4,
-                coins: 10,
-            })
-        );
-        s.star_up(&c, "fast", rng).unwrap();
-        s.star_up(&c, "fast", rng).unwrap();
+        let mut stars = Vec::new();
+        for (level, price) in [(2, cost(1, 2)), (3, cost(2, 5)), (4, cost(4, 10))] {
+            assert_eq!(s.next_level_cost(&c, "fast"), Some(price));
+            assert_eq!(s.level_up(&c, "fast", rng).unwrap().level, level);
+            stars.push(s.buffs("fast").len());
+        }
+        s.level_up(&c, "fast", rng).unwrap();
+        s.level_up(&c, "fast", rng).unwrap();
+        // 2 级没有星，3、4、5 级各一颗，6 级没有
+        assert_eq!(stars, [0, 1, 2]);
+        assert_eq!(s.flower_level("fast"), 6);
         assert_eq!(s.buffs("fast").len(), 3);
-        assert_eq!(s.next_star_cost(&c, "fast"), None);
-        assert_eq!(s.star_up(&c, "fast", rng), Err(ActionError::MaxStars));
-        assert_eq!(s.coins, 100 - 5 - 10 - 20);
-        assert_eq!(s.essence("fast"), 100 - 2 - 4 - 8);
+        assert_eq!(s.next_level_cost(&c, "fast"), None);
+        assert_eq!(
+            s.level_up(&c, "fast", rng),
+            Err(ActionError::MaxFlowerLevel)
+        );
+        assert_eq!(s.coins, 100 - 2 - 5 - 10 - 20 - 40);
+        assert_eq!(s.essence("fast"), 100 - 1 - 2 - 4 - 8 - 16);
+    }
+
+    #[test]
+    fn each_flower_has_its_own_level() {
+        let (c, mut s) = starter();
+        raise(&c, &mut s, 3);
+        assert_eq!(s.flower_level("fast"), 3);
+        assert_eq!(s.flower_level("mid"), 1);
+        // mid 没有精华
+        assert_eq!(
+            s.level_up(&c, "mid", &mut rng_of(&[0.0])),
+            Err(ActionError::NotEnoughEssence)
+        );
     }
 
     #[test]
     fn is_refused_for_a_flower_that_is_not_in_the_config() {
         let (c, mut s) = starter();
         assert_eq!(
-            s.star_up(&c, "gone", &mut rng_of(&[0.0])),
+            s.level_up(&c, "gone", &mut rng_of(&[0.0])),
             Err(ActionError::UnknownFlower)
         );
+    }
+
+    #[test]
+    fn the_level_survives_saving_and_loading() {
+        let (c, mut s) = starter();
+        raise(&c, &mut s, 4);
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["flowers"]["fast"]["level"], 4);
+        let back: PlayerState = serde_json::from_value(json).unwrap();
+        assert_eq!(back, s);
+    }
+}
+
+mod harvest_bonus {
+    use super::*;
+
+    #[test]
+    fn some_levels_add_a_flower_to_every_harvest() {
+        let (c, mut s) = starter();
+        pf(&mut s, "mid").essence = 100;
+        // mid 每次收 2 朵；3、5、6 级各多收 1 朵
+        let mut qty = vec![s.harvest_yield(&c, "mid").qty];
+        for _ in 2..=6 {
+            s.level_up(&c, "mid", &mut rng_of(&[0.0])).unwrap();
+            qty.push(s.harvest_yield(&c, "mid").qty);
+        }
+        assert_eq!(qty, [2, 2, 3, 3, 4, 5]);
+        grow(&c, &mut s, 0, "mid", NOW);
+        assert_eq!(s.harvest(&c, 0, NOW + 20_000).unwrap().qty, 5);
+        assert_eq!(s.stock("mid"), 5);
+        // 别的花不受影响
+        assert_eq!(s.harvest_yield(&c, "fast").qty, 1);
+    }
+
+    #[test]
+    fn the_bonus_levels_come_from_the_rules() {
+        let mut r = rules();
+        r.flower_bonus_levels = vec![2];
+        let c = Config::new(r, flowers(), vases(), level_xp(), plot_costs()).unwrap();
+        let mut s = fresh(&c);
+        pf(&mut s, "fast").level = 6;
+        assert_eq!(s.harvest_yield(&c, "fast").qty, 2);
+        pf(&mut s, "fast").level = 1;
+        assert_eq!(s.harvest_yield(&c, "fast").qty, 1);
+    }
+
+    #[test]
+    fn a_level_gained_while_the_flower_grows_counts_at_harvest() {
+        let (c, mut s) = starter();
+        grow(&c, &mut s, 0, "fast", NOW);
+        raise(&c, &mut s, 3);
+        assert_eq!(s.harvest(&c, 0, NOW + 10_000).unwrap().qty, 2);
     }
 }
 
@@ -186,8 +299,9 @@ mod buff_effects {
     fn a_star_gained_while_the_flower_grows_counts_at_harvest() {
         let (c, mut s) = starter();
         grow(&c, &mut s, 0, "fast", NOW);
-        // 升星刷出 3 级金币 buff（+3）
-        s.star_up(&c, "fast", &mut rng_of(&[0.5, 0.8])).unwrap();
+        raise(&c, &mut s, 2);
+        // 升到 3 级得星，刷出 3 级金币 buff（+3）
+        s.level_up(&c, "fast", &mut rng_of(&[0.5, 0.8])).unwrap();
         assert_eq!(s.buffs("fast"), [b(BuffType::Coins, 3)]);
         let coins = s.coins;
         assert_eq!(s.harvest(&c, 0, NOW + 10_000).unwrap().coins, 3 + 3);
@@ -269,7 +383,7 @@ mod reroll {
         s.level = 4;
         assert_eq!(
             s.reroll(&c, "fast", 0, &mut rng_of(&[0.0])),
-            Err(ActionError::StarsLocked { level: 5 })
+            Err(ActionError::UpgradesLocked { level: 5 })
         );
     }
 
