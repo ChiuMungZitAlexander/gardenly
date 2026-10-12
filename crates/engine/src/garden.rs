@@ -99,17 +99,18 @@ impl PlayerState {
         Ok(())
     }
 
-    /// 铲除：播了种、还没浇水的地清回空地。种子不要钱，所以什么也不退；浇过水的不能铲
-    pub fn clear_plot(&mut self, plot: usize) -> Result<(), ActionError> {
-        match self.plots.get(plot) {
-            None => Err(ActionError::NoSuchPlot),
-            Some(Plot::Empty) => Err(ActionError::PlotEmpty),
-            Some(Plot::Growing { .. }) => Err(ActionError::AlreadyWatered),
-            Some(Plot::Planted { .. }) => {
-                self.plots[plot] = Plot::Empty;
-                Ok(())
-            }
+    /// 铲除：把种了花的地清回空地。没浇水的、正在长的都能铲；已经成熟的不能铲，去收获。
+    /// 什么也不退：种子不要钱，浇下去的水也不还
+    pub fn clear_plot(&mut self, plot: usize, now: Millis) -> Result<(), ActionError> {
+        let p = self.plots.get(plot).ok_or(ActionError::NoSuchPlot)?;
+        if matches!(p, Plot::Empty) {
+            return Err(ActionError::PlotEmpty);
         }
+        if p.ready_at().is_some_and(|ready_at| now >= ready_at) {
+            return Err(ActionError::AlreadyRipe);
+        }
+        self.plots[plot] = Plot::Empty;
+        Ok(())
     }
 
     /// 给播了种的地浇水，开始计时；成熟时间按现在的时间 buff 算好，之后不再变

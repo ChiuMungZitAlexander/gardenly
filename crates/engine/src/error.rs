@@ -10,6 +10,8 @@ pub enum ActionError {
     AlreadyWatered,
     NotWatered,
     NotGrown,
+    /// 已经成熟了（铲除只管没成熟的，成熟的去收获）
+    AlreadyRipe,
     UnknownFlower,
     /// 等级不够；level 是要求的等级
     FlowerLocked {
@@ -67,6 +69,7 @@ impl ActionError {
             ActionError::AlreadyWatered => "already_watered",
             ActionError::NotWatered => "not_watered",
             ActionError::NotGrown => "not_grown",
+            ActionError::AlreadyRipe => "already_ripe",
             ActionError::UnknownFlower => "unknown_flower",
             ActionError::FlowerLocked { .. } => "flower_locked",
             ActionError::FlowerNotUnlocked => "flower_not_unlocked",
@@ -113,6 +116,7 @@ impl fmt::Display for ActionError {
             ActionError::AlreadyWatered => "已经浇过水了",
             ActionError::NotWatered => "还没浇水",
             ActionError::NotGrown => "还没成熟",
+            ActionError::AlreadyRipe => "已经成熟了，收获就好",
             ActionError::UnknownFlower => "没有这种花",
             ActionError::FlowerLocked { level } => return write!(f, "{level} 级才能种"),
             ActionError::FlowerNotUnlocked => "还没解锁",

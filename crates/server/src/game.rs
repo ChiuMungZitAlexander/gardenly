@@ -24,7 +24,7 @@ pub enum Op {
         plot: usize,
         flower_id: String,
     },
-    /// 铲掉播了种、还没浇水的地
+    /// 铲掉还没成熟的花（没浇水的、正在长的都行）
     Clear {
         plot: usize,
     },
@@ -183,7 +183,7 @@ fn apply(
     match op {
         Op::Sync => Ok(Value::Null),
         Op::Plant { plot, flower_id } => state.plant(config, *plot, flower_id, now).map(null),
-        Op::Clear { plot } => state.clear_plot(*plot).map(null),
+        Op::Clear { plot } => state.clear_plot(*plot, now).map(null),
         Op::Water { plot } => state.water_plot(config, *plot, now).map(null),
         Op::Harvest { plot } => state.harvest(config, *plot, now).map(to_json),
         Op::UnlockFlower { flower_id } => state.unlock_flower(config, flower_id, now).map(null),

@@ -112,7 +112,7 @@ mod clear {
         let c = config();
         let mut s = fresh(&c);
         s.plant(&c, 0, "fast", NOW).unwrap();
-        assert_eq!(s.clear_plot(0), Ok(()));
+        assert_eq!(s.clear_plot(0, NOW), Ok(()));
         assert_eq!(s.plots[0], Plot::Empty);
         assert_eq!(s.water_now(&c, NOW), 5);
         // 清空后马上能种别的
@@ -120,15 +120,39 @@ mod clear {
     }
 
     #[test]
-    fn refuses_a_watered_or_empty_plot() {
+    fn empties_a_growing_plot_and_gives_nothing_back() {
         let c = config();
         let mut s = fresh(&c);
         grow(&c, &mut s, 0, "fast", NOW);
+        let ready_at = s.plots[0].ready_at().unwrap();
+        let coins = s.coins;
+        // 差一毫秒成熟也还能铲
+        assert_eq!(s.clear_plot(0, ready_at - 1), Ok(()));
+        assert_eq!(s.plots[0], Plot::Empty);
+        // 浇掉的那滴水不还，也不给花和金币
+        assert_eq!(s.water_now(&c, NOW), 4);
+        assert_eq!(s.coins, coins);
+        assert!(s.flowers.values().all(|f| f.stock == 0));
+        assert_eq!(s.plant(&c, 0, "mid", NOW), Ok(()));
+    }
+
+    #[test]
+    fn refuses_a_ripe_or_empty_plot() {
+        let c = config();
+        let mut s = fresh(&c);
+        grow(&c, &mut s, 0, "fast", NOW);
+        let ready_at = s.plots[0].ready_at().unwrap();
         let before = s.clone();
-        assert_eq!(s.clear_plot(0), Err(ActionError::AlreadyWatered));
-        assert_eq!(s.clear_plot(1), Err(ActionError::PlotEmpty));
-        assert_eq!(s.clear_plot(2), Err(ActionError::NoSuchPlot));
+        assert_eq!(s.clear_plot(0, ready_at), Err(ActionError::AlreadyRipe));
+        assert_eq!(
+            s.clear_plot(0, ready_at + 60_000),
+            Err(ActionError::AlreadyRipe)
+        );
+        assert_eq!(s.clear_plot(1, NOW), Err(ActionError::PlotEmpty));
+        assert_eq!(s.clear_plot(2, NOW), Err(ActionError::NoSuchPlot));
         assert_eq!(s, before);
+        // 成熟的还是能收
+        assert!(s.harvest(&c, 0, ready_at).is_ok());
     }
 }
 
