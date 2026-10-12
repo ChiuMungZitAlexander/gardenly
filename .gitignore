@@ -1,3 +1,11 @@
 .DS_Store
 /target/
 .env
+
+# 美术素材的中间文件（见 tools/art/README.md）
+/art/raw/
+/art/cut/
+/art/index.html
+__pycache__/
+/art/jobs.md
+/art/jobs/
