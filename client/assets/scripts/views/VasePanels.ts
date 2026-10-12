@@ -1,12 +1,11 @@
 // 插花和市场的弹窗。
 
 import { Label, Node } from 'cc';
-import { drawIcon } from '../art/SceneArt';
 import { arrangementKey, formatCountdown, formatDuration, formatNumber } from '../game/Game';
 import { Arrangement, ArrangementStack, Sale, VaseDef } from '../game/Types';
-import { C, TextButton, box, clickable, shape, text } from '../ui/Kit';
+import { C, TextButton, box, clickable, text } from '../ui/Kit';
 import { Popup, ScrollList, confirm } from '../ui/Popup';
-import { Panel, PanelHost, amount, arrangementIcon, flowerIcon, panelHeight, rowBackground, vaseIcon } from './PanelKit';
+import { Panel, PanelHost, amount, arrangementIcon, flowerIcon, marketSlotIcon, panelHeight, rowBackground, vaseIcon } from './PanelKit';
 
 /** 插花：选一个花瓶，三个槽位各选一朵花，插成花艺放进库存。还没到手的花瓶也在这里买 */
 export class ArrangePanel implements Panel {
@@ -295,12 +294,7 @@ export class MarketPanel implements Panel {
             const enough = s.coins >= cost;
             const row = box(this.list.content, 'row', 0, y - rowH / 2, 650, rowH);
             rowBackground(row, 650, rowH);
-            shape(row, 'icon', -262, 0, (pen) => {
-                pen.circle(0, 0, 48);
-                pen.fill('#ece6da');
-                pen.stroke(C.line, 3);
-                drawIcon(pen, 'lock', 0, 0, 20);
-            });
+            marketSlotIcon(row, -262, 0, 48, true);
             text(row, `第 ${number} 个市场位`, -200, 22, { size: 28, bold: true, align: 'left' });
             amount(row, 'coin', formatNumber(cost), -186, -22, enough ? C.greenDark : C.red);
             new TextButton(row, '买下', 244, 0, 136, 72, enough ? 'orange' : 'grey', () => this.buySlot(number, cost), 28);
@@ -332,12 +326,7 @@ export class MarketPanel implements Panel {
         const row = box(this.list.content, 'row', 0, y, 650, h);
         rowBackground(row, 650, h, v.stage === 'sold' ? C.green : C.line, v.stage === 'sold' ? 5 : 3);
         if (v.stage === 'empty') {
-            shape(row, 'icon', -262, 0, (pen) => {
-                pen.circle(0, 0, 48);
-                pen.fill('#fdf3e3');
-                pen.stroke(C.line, 3);
-                drawIcon(pen, 'stall', 0, 0, 26);
-            });
+            marketSlotIcon(row, -262, 0, 48, false);
             text(row, `${i + 1} 号位 · 空着`, -200, 22, { size: 28, bold: true, align: 'left' });
             text(row, `放一组花艺（${game.groupSize()} 个）来卖`, -200, -22, { size: 22, color: C.inkSoft, align: 'left' });
             const ready = game.arrangements().some((a) => a.qty >= game.groupSize());

@@ -3,25 +3,25 @@
 //
 // 坐标：父节点的中心是 (0, 0)，x 向右，y 向上，单位是设计分辨率的像素（750 × 1334）。
 
-import { BlockInputEvents, Button, Color, Graphics, Label, Layers, Node, UIOpacity, UITransform, Vec3, tween } from 'cc';
+import { BlockInputEvents, Button, Color, Graphics, Label, Layers, Node, Sprite, SpriteFrame, UIOpacity, UITransform, Vec3, tween } from 'cc';
 import { Pen, parseColor } from '../art/Pen';
 
 /** 界面上常用的颜色 */
 export const C = {
-    ink: '#4a3728',
-    inkSoft: '#8a7462',
+    ink: '#61371f',
+    inkSoft: '#845c41',
     white: '#ffffff',
-    cream: '#fff8ec',
-    creamDark: '#f3e4cc',
-    line: '#e2cfae',
-    green: '#5cbf5a',
-    greenDark: '#3f9a45',
-    orange: '#ffa23a',
-    orangeDark: '#e07e12',
-    red: '#f0625f',
-    redDark: '#c9433f',
-    grey: '#b9b2a8',
-    greyDark: '#948d83',
+    cream: '#fff6dc',
+    creamDark: '#f1d7aa',
+    line: '#d6a568',
+    green: '#30977b',
+    greenDark: '#186854',
+    orange: '#e68a2e',
+    orangeDark: '#ad551b',
+    red: '#d74e50',
+    redDark: '#9d3941',
+    grey: '#d5c6ad',
+    greyDark: '#a89476',
     blue: '#4aa8f0',
     gold: '#ffc83d',
     pink: '#ff7fb2',
@@ -110,6 +110,29 @@ export function shape(parent: Node | null, name: string, x: number, y: number, d
     return n;
 }
 
+/**
+ * 放一张图。w、h 是显示出来的大小。anchorY 是 (x, y) 指图的哪里：0.5 是正中，0 是底边中间（植物用）。
+ * frame 给 null 就先藏着，之后用 setPicture 换上图
+ */
+export function picture(parent: Node | null, name: string, x: number, y: number, frame: SpriteFrame | null, w: number, h: number, anchorY = 0.5): Node {
+    const n = box(parent, name, x, y, w, h);
+    n.getComponent(UITransform)!.setAnchorPoint(0.5, anchorY);
+    const sprite = n.addComponent(Sprite);
+    sprite.sizeMode = Sprite.SizeMode.CUSTOM;
+    sprite.trim = false;
+    setPicture(n, frame, w, h);
+    return n;
+}
+
+/** 给 picture 建的节点换一张图、换个大小；frame 给 null 就藏起来 */
+export function setPicture(n: Node, frame: SpriteFrame | null, w: number, h: number): void {
+    n.active = !!frame;
+    if (frame) {
+        n.getComponent(Sprite)!.spriteFrame = frame;
+        n.getComponent(UITransform)!.setContentSize(w, h);
+    }
+}
+
 export interface TextStyle {
     size?: number;
     color?: string;
@@ -177,8 +200,8 @@ const BUTTON_COLORS: Record<ButtonKind, [string, string, string]> = {
     green: [C.green, C.greenDark, C.white],
     orange: [C.orange, C.orangeDark, C.white],
     red: [C.red, C.redDark, C.white],
-    grey: [C.grey, C.greyDark, C.white],
-    plain: [C.cream, C.line, C.ink],
+    grey: [C.grey, C.greyDark, '#655443'],
+    plain: ['#fff3d7', C.line, C.ink],
 };
 
 /** 一个带字的圆角按钮 */
@@ -238,10 +261,16 @@ export class TextButton {
         const { w, h } = this;
         const r = Math.min(h / 2, 22);
         paint(this.bg, (pen) => {
-            pen.roundRect(-w / 2, -h / 2 - 4, w, h, r);
+            pen.roundRect(-w / 2, -h / 2 - 3, w, h, r);
             pen.fill(edge);
             pen.roundRect(-w / 2, -h / 2 + 2, w, h - 2, r);
             pen.fill(face);
+            pen.stroke(edge, 2.5);
+            pen.roundRect(-w / 2 + 3, -h / 2 + 5, w - 6, h - 8, r - 3);
+            pen.stroke('#fff9cb86', 2);
+            pen.moveTo(-w / 2 + r, h / 2 - 5);
+            pen.lineTo(w / 2 - r, h / 2 - 5);
+            pen.stroke('#ffffff59', 2);
         });
         this.label.color = color(ink);
     }
@@ -251,9 +280,15 @@ export class TextButton {
 export function panel(parent: Node | null, x: number, y: number, w: number, h: number, fillColor = C.cream, edge = C.line, radius = 28): Node {
     const n = box(parent, 'panel', x, y, w, h);
     paint(n, (pen) => {
+        pen.roundRect(-w / 2 - 3, -h / 2 - 10, w + 6, h + 12, radius + 4);
+        pen.fill('#66321fe0');
         pen.roundRect(-w / 2, -h / 2, w, h, radius);
         pen.fill(fillColor);
-        pen.stroke(edge, 4);
+        pen.stroke(edge, 6);
+        pen.roundRect(-w / 2 + 5, -h / 2 + 5, w - 10, h - 10, radius - 4);
+        pen.stroke('#fffef3', 4);
+        pen.roundRect(-w / 2 + 10, -h / 2 + 10, w - 20, h - 20, radius - 7);
+        pen.stroke('#dbac6880', 2);
     });
     return n;
 }

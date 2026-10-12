@@ -1,4 +1,4 @@
-// 各个弹窗：选种子（顺带解锁新花）、仓库、给花升级、我的、开发工具。插花和市场在 VasePanels.ts。
+// 各个弹窗：种子图鉴（解锁新花）、仓库、给花升级、我的、开发工具。插花和市场在 VasePanels.ts。
 
 import { Node } from 'cc';
 import { drawIcon } from '../art/SceneArt';
@@ -8,19 +8,15 @@ import { C, TextButton, box, shape, text } from '../ui/Kit';
 import { Popup, ScrollList, confirm } from '../ui/Popup';
 import { Panel, PanelHost, amount, arrangementIcon, flowerIcon, gradeChip, panelHeight, rowBackground } from './PanelKit';
 
-/** 选种子：能种的花点「种这个」；等级够了还没解锁的，在这里用花币解锁 */
+/** 种子：所有的花都列在这里。种花是直接点空地选；这里看每种花的情况，等级够了还没解锁的在这里用花币解锁 */
 export class SeedPanel implements Panel {
     readonly popup: Popup;
     private list: ScrollList;
     private balance: Node;
 
-    constructor(
-        private host: PanelHost,
-        private current: string | null,
-        private onChoose: (flowerId: string) => void,
-    ) {
+    constructor(private host: PanelHost) {
         const h = panelHeight(host);
-        this.popup = new Popup(host, '选种子', 700, h);
+        this.popup = new Popup(host, '种子', 700, h);
         this.balance = box(this.popup.body, 'balance', 0, this.popup.top - 14);
         this.list = new ScrollList(this.popup.body, 0, -44, 660, h - 190);
         this.refresh();
@@ -33,7 +29,7 @@ export class SeedPanel implements Panel {
             return;
         }
         this.balance.destroyAllChildren();
-        text(this.balance, '种子不要钱，选好以后点空地就能种', -310, 0, { size: 22, color: C.inkSoft, align: 'left' });
+        text(this.balance, '种子不要钱，点一块空地就能选花种下', -310, 0, { size: 22, color: C.inkSoft, align: 'left' });
         amount(this.balance, 'flower_coin', formatNumber(s.flower_coins), 220, 0);
 
         const offset = this.list.offset;
@@ -53,23 +49,19 @@ export class SeedPanel implements Panel {
         const status = game.flowerStatus(f.id);
         const row = box(this.list.content, 'row', 0, y, 650, h);
         rowBackground(row, 650, h);
-        if (f.id === this.current && status.kind === 'ok') {
-            shape(row, 'current', 0, 0, (pen) => {
-                pen.roundRect(-325, -h / 2, 650, h, 20);
-                pen.stroke(C.green, 6);
-            });
-        }
         flowerIcon(row, f.id, -262, 0, 48, status.kind === 'locked' || status.kind === 'needs_vase');
         text(row, f.name, -200, 28, { size: 30, bold: true, align: 'left' });
         gradeChip(row, f.grade, -200 + f.name.length * 31 + 30, 28);
         const grow = formatDuration(game.growMs(f.id));
-        text(row, `成熟 ${grow} · 一次收 ${game.harvestQty(f.id)} 朵`, -200, -12, { size: 22, color: C.inkSoft, align: 'left' });
-        text(row, `仓库 ${formatNumber(game.stock(f.id))} 朵 · 每朵值 ${f.value} 金币`, -200, -42, { size: 22, color: C.inkSoft, align: 'left' });
+        text(row, `成熟 ${grow} · 一次收 ${game.harvestQty(f.id)} 朵`, -200, -12, { size: 22, color: C.inkSoft, align: 'left', fit: 342 });
+        text(row, `仓库 ${formatNumber(game.stock(f.id))} 朵 · 每朵值 ${f.value} 金币`, -200, -42, { size: 22, color: C.inkSoft, align: 'left', fit: 342 });
         if (status.kind === 'ok') {
-            new TextButton(row, '种这个', 234, 0, 156, 76, 'green', () => {
-                this.popup.close();
-                this.onChoose(f.id);
-            }, 28);
+            shape(row, 'ok', 234, 16, (pen) => {
+                pen.circle(0, 0, 18);
+                pen.fill(C.green);
+                drawIcon(pen, 'check', 0, 0, 13);
+            });
+            text(row, '可以种', 234, -28, { size: 24, color: C.greenDark });
         } else if (status.kind === 'purchasable') {
             const cost = status.cost;
             const enough = game.state!.flower_coins >= cost;
@@ -116,16 +108,17 @@ export class WarehousePanel implements Panel {
         const game = this.host.game;
         const offset = this.list.offset;
         this.list.clear();
-        const cellW = 210;
-        const cellH = 230;
-        const cellAt = (i: number, top: number): Node => {
-            const x = ((i % 3) - 1) * (cellW + 10);
-            const y = top - (Math.floor(i / 3) * (cellH + 10) + cellH / 2);
-            const cell = box(this.list.content, 'cell', x, y, cellW, cellH);
-            rowBackground(cell, cellW, cellH);
+        // 花艺一行排两件，给三种花名留足宽度。单朵花仍一行排三件。
+        const cellAt = (i: number, top: number, columns: number, h: number): Node => {
+            const step = 660 / columns;
+            const x = ((i % columns) - (columns - 1) / 2) * step;
+            const y = top - (Math.floor(i / columns) * (h + 10) + h / 2);
+            const cell = box(this.list.content, 'cell', x, y, step - 10, h);
+            rowBackground(cell, step - 10, h);
             return cell;
         };
-        const rowsHeight = (count: number) => Math.ceil(count / 3) * (cellH + 10);
+        const arrangementH = 174;
+        const flowerH = 230;
         let y = -4;
 
         const arrangements = game.arrangements();
@@ -134,27 +127,27 @@ export class WarehousePanel implements Panel {
         text(this.list.content, `${group} 个一样的凑成一组，可以上架`, 320, y - 24, { size: 22, color: C.inkSoft, align: 'right' });
         y -= 54;
         arrangements.forEach((a, i) => {
-            const cell = cellAt(i, y);
+            const cell = cellAt(i, y, 2, arrangementH);
             const vase = game.vase(a.vase_id);
-            arrangementIcon(cell, a, 0, 44, 58, a.qty >= group ? C.green : C.line);
-            text(cell, vase ? vase.name : '', 0, -34, { size: 24, bold: true, fit: cellW - 16 });
-            text(cell, game.flowerNames(a), 0, -62, { size: 18, color: C.inkSoft, fit: cellW - 16 });
-            text(cell, `${formatNumber(a.qty)} 个`, 0, -92, { size: 24, bold: true, color: a.qty >= group ? C.greenDark : C.ink });
+            arrangementIcon(cell, a, -84, 20, 56, a.qty >= group ? C.green : C.line);
+            text(cell, vase ? vase.name : '', -6, 40, { size: 28, bold: true, align: 'left', fit: 152 });
+            text(cell, `${formatNumber(a.qty)} 个`, -6, -2, { size: 25, bold: true, color: a.qty >= group ? C.greenDark : C.ink, align: 'left', fit: 152 });
+            text(cell, game.flowerNames(a), 0, -58, { size: 22, color: C.inkSoft, fit: 300 });
         });
         if (arrangements.length === 0) {
             text(this.list.content, '还没有花艺，收了花去「插花」', 0, y - 50, { size: 24, color: C.inkSoft });
             y -= 100;
         } else {
-            y -= rowsHeight(arrangements.length);
+            y -= Math.ceil(arrangements.length / 2) * (arrangementH + 10);
         }
 
         const flowers = game.flowers().filter((f) => game.flowerStatus(f.id).kind === 'ok' || game.stock(f.id) > 0 || game.essence(f.id) > 0);
         text(this.list.content, '花', -320, y - 30, { size: 26, bold: true, align: 'left' });
         y -= 60;
         flowers.forEach((f, i) => {
-            const cell = cellAt(i, y);
+            const cell = cellAt(i, y, 3, flowerH);
             flowerIcon(cell, f.id, 0, 56, 44);
-            text(cell, f.name, 0, -10, { size: 26, bold: true, fit: cellW - 16 });
+            text(cell, f.name, 0, -10, { size: 26, bold: true, fit: 194 });
             text(cell, `${formatNumber(game.stock(f.id))} 朵`, 0, -46, { size: 26, bold: true, color: C.greenDark });
             amount(cell, 'essence', formatNumber(game.essence(f.id)), -30, -84, C.inkSoft);
         });
@@ -162,7 +155,7 @@ export class WarehousePanel implements Panel {
             text(this.list.content, '还没有花，先去种几朵吧', 0, y - 50, { size: 24, color: C.inkSoft });
             y -= 100;
         } else {
-            y -= rowsHeight(flowers.length);
+            y -= Math.ceil(flowers.length / 3) * (flowerH + 10);
         }
         this.list.setContentHeight(-y + 8);
         this.list.restore(offset);

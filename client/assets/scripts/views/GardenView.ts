@@ -1,50 +1,98 @@
-// 花园：64 块地摆成一个大菱形。点地块做事：空地播种，没浇水的浇水，熟了的收获，下一块没买的地开垦。
+// 花田的格子顺序与存档一致。地面、植株和缺水提示各画一层，前排土块不会截断后排的叶子。
 
-import { EventTouch, Label, Node, UITransform, Vec3, tween } from 'cc';
-import { PlantStage, drawPlant, growingStage, lookOf } from '../art/FlowerArt';
+import { EventTouch, Graphics, Label, Node, UITransform, Vec3, tween } from 'cc';
+import { drawPlant, lookOf } from '../art/FlowerArt';
+import { polygon } from '../art/Pen';
 import { TILE_H, TILE_W, TileKind, drawIcon, drawTile } from '../art/SceneArt';
+import { ART_HEIGHTS } from '../art/ArtHeights';
+import { art } from '../art/Sprites';
 import { CELLS, GRID, cellAt, cellPosition, drawOrder } from '../game/Field';
-import { Game, PlotView, formatCountdown, formatNumber } from '../game/Game';
-import { C, box, paint, popIn, text } from '../ui/Kit';
+import { Game, PlotView, formatNumber } from '../game/Game';
+import { C, box, paint, picture, popIn, setPicture, shape, text } from '../ui/Kit';
 
-/** 地里的植物画多大 */
 const PLANT_SCALE = 1.35;
+const DROP_SIZE = 29;
+const DROP_Y = 34;
+// 地面中心对齐菱形的左右两个角，底部约一成是土层。轻微重叠，缩放时不露缝。
+const SOIL_W = TILE_W + 1;
+const SOIL_H = TILE_H + 6;
+const SOIL_ANCHOR_Y = 0.55;
+const LAWNS = ['tiles/meadow', 'tiles/lawn', 'tiles/meadow', 'tiles/daisies', 'tiles/lawn'];
+
+// 所有尺寸都是田地坐标。开花时稍压低花丛，让后排花冠也能看清、点到。
+const PLANTS = {
+    seedling: { width: 49, height: 49, root: -6 },
+    bud: { width: 51, height: 51, root: -9 },
+    ripe: { width: 83, height: 72, root: -13 },
+};
+type Look = keyof typeof PLANTS;
 
 interface PlotNode {
-    root: Node;
-    /** 地块和植物画在这上面 */
-    art: Node;
-    /** 植物上方的小标记：要浇水的水滴、成熟的星星、生长进度条 */
-    mark: Node;
-    /** 现在画的是什么，变了才重画 */
+    ground: Node;
+    soil: Node;
+    body: Node;
+    plant: Node;
+    drop: Node;
     drawn: string;
-    markDrawn: string;
+    look: Look | null;
+    /** 实际花冠顶点，供弹窗和点击共用 */
+    top: number;
     x: number;
     y: number;
 }
 
 export interface GardenHost {
-    /** 点了第 i 块地（存档里的下标；i 等于已有地数就是下一块要买的地） */
+    /** 存档里的下标；等于已有地数就是下一块要买的地 */
     onPlotTap(index: number): void;
 }
 
+/** 田埂外的摆设按屏幕宽度定位，高度随草坪留白变化，和开垦时的田地缩放分开。 */
+function decorate(parent: Node, h: number): void {
+    const shadows = box(parent, 'shadows');
+    const objects = box(parent, 'scenery');
+    const place = (name: string, x: number, y: number, w: number) => {
+        const frame = art('scenery/' + name);
+        if (!frame) {
+            return;
+        }
+        const size = frame.originalSize;
+        const height = w * size.height / size.width;
+        shape(shadows, 'shadow', x + 4, y + height * 0.1, (pen) => {
+            pen.ellipse(0, 0, w * 0.52, w * 0.16);
+            pen.fill('#49551a29');
+            pen.ellipse(0, 2, w * 0.43, w * 0.12);
+            pen.fill('#48561c42');
+        });
+        picture(objects, name, x, y, frame, w, height, 0);
+    };
+    const back = h * 0.12;
+    const front = -h * 0.15;
+    place('steps', 33, back + 76, 76);
+    place('grass', -205, back + 35, 57);
+    place('bench', -284, back, 146);
+    place('stones', -207, back - 17, 75);
+    place('azalea', -363, back - 59, 105);
+    place('fence', 330, back + 7, 112);
+    place('cat', 246, back - 9, 106);
+    place('grass', 321, back - 32, 69);
+    place('lantern', 313, front + 38, 85);
+    place('stones', 267, front + 25, 82);
+    place('grass', -273, front + 45, 67);
+    place('basket', -237, front + 5, 89);
+}
+
 export class GardenView {
-    /** 花园的中心。价格牌、气泡、飘字放在这上面，不跟着地一起放大 */
     readonly node: Node;
-    /** 所有地块都在这上面。地少的时候整个放大，地多了再缩回去 */
     private field: Node;
+    private shadow: Node;
+    private roots: Node;
     private zoom = 1;
-    /** 现在画到第几圈（再往外的地先不画） */
     private rings = -1;
     private plots: PlotNode[] = [];
     private order = drawOrder();
     private indexOf = new Map<string, number>();
     private priceTag: Node;
     private priceLabel: Label;
-    private bubble: Node;
-    private bubbleLabel: Label;
-    private bubblePlot = -1;
-    private bubbleUntil = 0;
     private time = 0;
 
     constructor(
@@ -53,39 +101,52 @@ export class GardenView {
         private host: GardenHost,
     ) {
         this.node = box(parent, 'garden');
+        decorate(this.node, parent.getComponent(UITransform)!.height);
         this.field = box(this.node, 'field');
-        CELLS.forEach((cell, i) => this.indexOf.set(cell.col + ',' + cell.row, i));
-        // 按从后到前的顺序建，前面的地盖住后面的花
-        const nodes: PlotNode[] = [];
+        this.shadow = box(this.field, 'field-shadow');
+        const terrain = box(this.field, 'terrain');
+        this.roots = box(this.field, 'root-shadows');
+        const plants = box(this.field, 'plants');
+        const drops = box(this.field, 'drops');
+        const dropArt = art('icons/drop');
+        // 每层内部从后往前画
         for (const i of this.order) {
-            const p = cellPosition(CELLS[i]);
-            const root = box(this.field, 'plot' + i, p.x, p.y);
-            const art = box(root, 'art');
-            const mark = box(root, 'mark');
-            nodes[i] = { root, art, mark, drawn: '', markDrawn: '', x: p.x, y: p.y };
+            const cell = CELLS[i];
+            this.indexOf.set(cell.col + ',' + cell.row, i);
+            const { x, y } = cellPosition(cell);
+            const ground = box(terrain, 'ground' + i, x, y);
+            const soil = picture(ground, 'soil', 0, 0, null, SOIL_W, SOIL_H, SOIL_ANCHOR_Y);
+            const body = box(plants, 'plot' + i, x, y);
+            const plant = picture(body, 'plant', 0, 0, null, 0, 0, 0);
+            const drop = box(drops, 'drop' + i, x, y + DROP_Y);
+            if (dropArt) {
+                picture(drop, 'art', 0, 0, dropArt, DROP_SIZE, DROP_SIZE);
+            } else {
+                paint(drop, (pen) => drawIcon(pen, 'water', 0, 0, 12));
+            }
+            drop.active = false;
+            this.plots[i] = { ground, soil, body, plant, drop, drawn: '', look: null, top: 0, x, y };
         }
-        this.plots = nodes;
 
-        // 下一块地的价格牌
-        this.priceTag = box(this.node, 'price');
-        paint(box(this.priceTag, 'bg'), (pen) => {
-            pen.roundRect(-46, -17, 92, 34, 17);
-            pen.fill('#4a3728cc');
-            drawIcon(pen, 'coin', -30, 0, 11);
+        // 开垦牌保持固定字号，绿加号与开垦提示相符。
+        this.priceTag = shape(this.node, 'price', 0, 0, (pen) => {
+            pen.roundRect(-54, -22, 108, 39, 19);
+            pen.fill('#69402180');
+            pen.roundRect(-54, -18, 108, 39, 19);
+            pen.fill('#fff6dc');
+            pen.stroke('#b1723a', 2.5);
+            pen.circle(40, 1, 18);
+            pen.fill(C.green);
+            pen.stroke('#fffadc', 3);
+            drawIcon(pen, 'plus', 40, 1, 10);
+            if (!art('icons/coin')) {
+                drawIcon(pen, 'coin', -37, 1, 13);
+            }
         });
-        this.priceLabel = text(this.priceTag, '', 10, 1, { size: 22, color: C.white, bold: true, fit: 58 });
+        picture(this.priceTag, 'coin', -37, 1, art('icons/coin'), 31, 31);
+        this.priceLabel = text(this.priceTag, '', 0, 2, { size: 23, bold: true, fit: 44 });
 
-        // 点正在长的花时冒出来的小气泡
-        this.bubble = box(this.node, 'bubble');
-        paint(box(this.bubble, 'bg'), (pen) => {
-            pen.roundRect(-110, -22, 220, 44, 22);
-            pen.fill('#4a3728e6');
-        });
-        this.bubbleLabel = text(this.bubble, '', 0, 1, { size: 24, color: C.white, fit: 200 });
-        this.bubble.active = false;
-
-        // 整片地上面盖一层透明的，专门接点击
-        const touch = box(this.field, 'touch', 0, 40, GRID * TILE_W + 20, GRID * TILE_H + 140);
+        const touch = box(this.field, 'touch', 0, 30, GRID * TILE_W + 30, GRID * TILE_H + 180);
         touch.on(Node.EventType.TOUCH_END, (e: EventTouch) => {
             const ui = e.getUILocation();
             const local = this.field.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(ui.x, ui.y, 0));
@@ -97,22 +158,38 @@ export class GardenView {
         this.refresh();
     }
 
-    /** 第 i 块地在 node 里的位置（飘字用），已经算上了放大 */
     plotPosition(index: number): { x: number; y: number } {
         const p = this.plots[index];
         return p ? { x: p.x * this.zoom, y: p.y * this.zoom } : { x: 0, y: 0 };
     }
 
-    /** 地少的时候放大：只画到「下一块要买的地」所在的那一圈，让这一圈正好占满屏幕宽 */
+    /** 弹窗避开花冠、水滴和地块下沿 */
+    plotSpan(index: number): { x: number; top: number; bottom: number } {
+        const p = this.plots[index];
+        const height = p.drop.active ? DROP_Y + DROP_SIZE / 2 + 3 : Math.max(TILE_H / 2, p.top);
+        return { x: p.x * this.zoom, top: (p.y + height) * this.zoom, bottom: (p.y - TILE_H / 2 - 6) * this.zoom };
+    }
+
+    /** 只显示到下一块可买的地所在的那一圈 */
     private fitZoom(owned: number): void {
-        const last = Math.min(owned, CELLS.length - 1);
-        const rings = ringOf(last);
+        const rings = ringOf(Math.min(owned, CELLS.length - 1));
         if (rings === this.rings) {
             return;
         }
         const first = this.rings < 0;
         this.rings = rings;
         const side = 2 * (rings + 1);
+        paint(this.shadow, (pen) => {
+            // 阴影向右下方渐淡，宽度跟随当前已显示的田地。
+            const x = side * TILE_W / 2;
+            const y = side * TILE_H / 2;
+            for (const spread of [12, 8, 4, 0]) {
+                const w = x + spread;
+                const h = y + spread * 0.55;
+                polygon(pen, [3 - w, -7, 3, h - 7, w + 3, -7, 3, -h - 7]);
+                pen.fill('#55361319');
+            }
+        });
         this.zoom = Math.min(2, GRID / (side + 0.4));
         const scale = new Vec3(this.zoom, this.zoom, 1);
         if (first) {
@@ -120,206 +197,166 @@ export class GardenView {
         } else {
             tween(this.field).to(0.35, { scale }, { easing: 'quadOut' }).start();
         }
-        for (let i = 0; i < this.plots.length; i++) {
-            this.plots[i].root.active = ringOf(i) <= rings;
-        }
+        this.plots.forEach((p, i) => {
+            p.ground.active = ringOf(i) <= rings;
+        });
     }
 
-    /** 点一下的反馈：地块弹一下 */
     pulse(index: number): void {
         const p = this.plots[index];
-        if (p) {
-            popIn(p.art);
-        }
+        popIn(p.look ? p.body : p.ground);
     }
 
-    /** 在第 i 块地上方显示它还要长多久 */
-    showCountdown(index: number): void {
-        this.bubblePlot = index;
-        this.bubbleUntil = this.time + 3;
-        this.updateBubble();
-    }
-
-    /** 每帧调：小标记上下浮动 */
     animate(dt: number): void {
         this.time += dt;
-        const bob = Math.sin(this.time * 4) * 3;
+        const bob = Math.sin(this.time * 3) * 2.5;
         for (const p of this.plots) {
-            if (p.markDrawn === 'water' || p.markDrawn === 'ripe') {
-                p.mark.setPosition(0, bob, 0);
+            if (p.drop.active) {
+                p.drop.setPosition(p.x, p.y + DROP_Y + bob, 0);
             }
-        }
-        if (this.bubble.active && this.time > this.bubbleUntil) {
-            this.bubble.active = false;
-            this.bubblePlot = -1;
         }
     }
 
-    /** 状态变了、或者每隔一会儿调一次：按最新的状态和时间重画有变化的地 */
     refresh(): void {
         const state = this.game.state;
         const owned = state ? state.plots.length : 0;
         const hasNext = !!(state && state.next_plot);
         this.fitZoom(owned);
+        let rootsChanged = false;
         for (let i = 0; i < this.plots.length; i++) {
             const p = this.plots[i];
-            if (i > owned || (i === owned && !hasNext)) {
-                this.draw(p, 'locked', 'locked', null, null);
-                this.drawMark(p, '', 0);
-                continue;
-            }
-            if (i === owned) {
-                this.draw(p, 'next', 'next', null, null);
-                this.drawMark(p, '', 0);
-                continue;
-            }
-            const v = this.game.plotView(i);
-            const stage = stageOf(v);
-            const tile: TileKind = v.stage === 'growing' || v.stage === 'ripe' ? 'wet' : 'dry';
-            const flowerId = v.stage === 'empty' ? null : v.flowerId;
-            this.draw(p, `${tile}:${flowerId}:${stage}`, tile, flowerId, stage);
-            if (v.stage === 'planted') {
-                this.drawMark(p, 'water', 0);
-            } else if (v.stage === 'ripe') {
-                this.drawMark(p, 'ripe', plantHeight(v.flowerId, 'ripe'));
-            } else if (v.stage === 'growing') {
-                this.drawMark(p, 'bar' + Math.round(v.progress * 20), v.progress);
+            const before = p.look;
+            if (i >= owned) {
+                this.draw(p, i === owned && hasNext ? 'next' : 'locked', null);
             } else {
-                this.drawMark(p, '', 0);
+                const v = this.game.plotView(i);
+                this.draw(p, v.stage === 'growing' || v.stage === 'ripe' ? 'wet' : 'dry', v);
             }
+            rootsChanged = rootsChanged || p.look !== before;
         }
-        if (state && state.next_plot && owned < this.plots.length) {
-            const p = this.plots[owned];
-            this.priceTag.active = true;
-            this.priceTag.setPosition(p.x * this.zoom, p.y * this.zoom, 0);
+        if (rootsChanged) {
+            // 把所有根部阴影合在一次绘制里，避免在每两张花图间切换材质。
+            paint(this.roots, (pen) => {
+                for (const p of this.plots) {
+                    if (p.look) {
+                        const ripe = p.look === 'ripe';
+                        pen.ellipse(p.x + 1, p.y - 5, ripe ? 32 : 16, ripe ? 12 : 6);
+                    }
+                }
+                pen.fill('#45231655');
+            });
+        }
+        this.priceTag.active = hasNext && owned < this.plots.length;
+        if (this.priceTag.active && state && state.next_plot) {
+            const { x, y } = this.plotPosition(owned);
+            // 向田地外侧移一点，尤其最后一块地不要被前排花朵遮住。
+            // 高处要避开相邻的花冠和水滴；地块越密，牌子越往外放。
+            const offset = this.rings === 1 ? (y > 0 ? 30 : -17) : (y > 0 ? 49 : -34);
+            this.priceTag.setPosition(Math.max(-307, Math.min(307, x)), y + offset, 0);
             this.priceLabel.string = formatNumber(state.next_plot.cost);
-        } else {
-            this.priceTag.active = false;
         }
-        this.updateBubble();
     }
 
-    private draw(p: PlotNode, key: string, tile: TileKind, flowerId: string | null, stage: PlantStage | null): void {
+    private draw(p: PlotNode, tile: TileKind, v: PlotView | null): void {
+        const planted = v && v.stage !== 'empty' ? v : null;
+        const look = planted ? lookFor(planted) : null;
+        const thirsty = planted?.stage === 'planted';
+        const key = planted ? `${tile}:${planted.flowerId}:${look}:${thirsty}` : tile;
         if (p.drawn === key) {
             return;
         }
         p.drawn = key;
-        paint(p.art, (pen) => {
-            drawTile(pen, tile);
-            if (flowerId && stage) {
-                drawPlant(pen, flowerId, stage, PLANT_SCALE);
-            }
-        });
-    }
-
-    private drawMark(p: PlotNode, key: string, value: number): void {
-        if (p.markDrawn === key) {
+        p.look = look;
+        p.drop.active = thirsty;
+        p.body.active = !!look;
+        const lawn = LAWNS[Math.abs(p.x / (TILE_W / 2) + 2 * p.y / (TILE_H / 2)) % LAWNS.length];
+        const name = tile === 'locked' ? lawn : tile === 'dry' ? 'tiles/soil' : 'tiles/' + tile;
+        const soil = art(name);
+        setPicture(p.soil, soil, SOIL_W, SOIL_H);
+        if (!soil) {
+            paint(p.ground, (pen) => drawTile(pen, tile));
+        } else {
+            p.ground.getComponent(Graphics)?.clear();
+        }
+        if (!planted || !look) {
+            p.top = 0;
             return;
         }
-        p.markDrawn = key;
-        p.mark.setPosition(0, 0, 0);
-        paint(p.mark, (pen) => {
-            if (key === 'water') {
-                pen.circle(0, 40, 17);
-                pen.fill('#ffffffe6');
-                drawIcon(pen, 'water', 0, 40, 11);
-            } else if (key === 'ripe') {
-                drawIcon(pen, 'star', 0, value + 16, 10);
-            } else if (key.indexOf('bar') === 0) {
-                const w = 46;
-                pen.roundRect(-w / 2, -TILE_H / 2 + 2, w, 8, 4);
-                pen.fill('#00000066');
-                if (value > 0.04) {
-                    pen.roundRect(-w / 2 + 1, -TILE_H / 2 + 3, (w - 2) * value, 6, 3);
-                    pen.fill('#8be36b');
-                }
-            }
-        });
+        const { width, height, root } = PLANTS[look];
+        const path = look === 'ripe' ? 'flowers/' + planted.flowerId + '_ripe' : 'flowers/' + look;
+        const frame = art(path);
+        const ripe = look === 'ripe';
+        p.plant.setPosition(0, root, 0);
+        setPicture(p.plant, frame, width, height);
+        if (frame) {
+            p.body.getComponent(Graphics)?.clear();
+            p.top = root + height * (ART_HEIGHTS[path] || 1);
+        } else {
+            paint(p.body, (pen) => drawPlant(pen, planted.flowerId, ripe ? 'ripe' : 'sprout', PLANT_SCALE));
+            const shape = lookOf(planted.flowerId);
+            p.top = ripe ? (38 * shape.stem + 19.5 * shape.size) * PLANT_SCALE : 22;
+        }
     }
 
-    private updateBubble(): void {
-        if (this.bubblePlot < 0) {
-            return;
-        }
-        const v = this.game.plotView(this.bubblePlot);
-        const p = this.plots[this.bubblePlot];
-        if (v.stage !== 'growing' || !p) {
-            this.bubble.active = false;
-            this.bubblePlot = -1;
-            return;
-        }
-        const flower = this.game.flower(v.flowerId);
-        this.bubble.active = true;
-        this.bubble.setPosition(p.x * this.zoom, (p.y + plantHeight(v.flowerId, growingStage(v.progress)) + 16) * this.zoom + 30, 0);
-        this.bubbleLabel.string = `${flower ? flower.name : ''} 还要 ${formatCountdown(v.remainMs)}`;
-    }
-
-    /** 点的是哪块地。先看有没有点在前面某株植物身上（植物比地块高，会挡住后面的地），再看地面 */
+    /** 从最上层的提示到花冠、再到地面。椭圆剔除花冠四角的透明区域。 */
     private pick(x: number, y: number): number {
         const owned = this.game.state ? this.game.state.plots.length : 0;
-        // 价格牌盖在最上面，点它就是点下一块地
-        if (this.priceTag.active && owned < this.plots.length) {
-            const tag = this.plots[owned];
-            if (Math.abs(x - tag.x) * this.zoom <= 54 && Math.abs(y - tag.y) * this.zoom <= 24) {
+        if (this.priceTag.active) {
+            const tag = this.priceTag.position;
+            const zoom = this.field.scale.x;
+            // 标签是圆头的，四角留给相邻地块。
+            const dx = Math.max(0, Math.abs(x * zoom - tag.x - 2) - 37);
+            if (Math.hypot(dx, y * zoom - tag.y - 1) <= 21) {
                 return owned;
             }
         }
-        for (let k = this.order.length - 1; k >= 0; k--) {
-            const i = this.order[k];
-            if (i >= owned) {
-                continue;
-            }
-            const v = this.game.plotView(i);
-            if (v.stage === 'empty') {
-                continue;
-            }
-            const p = this.plots[i];
-            const height = plantHeight(v.flowerId, stageOf(v)!) + 14;
-            if (Math.abs(x - p.x) <= 22 && y >= p.y - 4 && y <= p.y + height) {
+        for (let i = 0; i < owned; i++) {
+            const drop = this.plots[i].drop;
+            if (drop.active && Math.hypot(x - drop.position.x, y - drop.position.y + 1) <= DROP_SIZE * 0.43) {
                 return i;
             }
         }
+        const ground = this.groundAt(x, y);
+        for (let k = this.order.length - 1; k >= 0; k--) {
+            const i = this.order[k];
+            const p = this.plots[i];
+            if (!p.look) {
+                continue;
+            }
+            const { root, width } = PLANTS[p.look];
+            const dx = (x - p.x) / (width * 0.46);
+            const dy = (y - p.y - (p.top + root) / 2) / ((p.top - root) / 2);
+            // 最高的花瓣可能探到正后方的格子，给后排的地块中心让出点击空间。
+            if (dx * dx + dy * dy <= 1) {
+                if (ground >= 0 && ground < owned && !this.plots[ground].look && y - p.y >= TILE_H - 1) {
+                    return ground;
+                }
+                return i;
+            }
+        }
+        // 最外一圈厚约 6 像素的土层也可以点。
+        return ground < 0 ? this.groundAt(x, y + 6) : ground;
+    }
+
+    private groundAt(x: number, y: number): number {
         const cell = cellAt(x, y);
         if (!cell) {
             return -1;
         }
         const index = this.indexOf.get(cell.col + ',' + cell.row);
-        return index === undefined ? -1 : index;
+        return index === undefined || !this.plots[index].ground.active ? -1 : index;
     }
 }
 
-/** 第 i 块地在第几圈：最中间的 4 块是第 0 圈 */
 function ringOf(index: number): number {
     const mid = (GRID - 1) / 2;
     const cell = CELLS[index];
     return Math.floor(Math.max(Math.abs(cell.col - mid), Math.abs(cell.row - mid)));
 }
 
-function stageOf(v: PlotView): PlantStage | null {
-    if (v.stage === 'empty') {
-        return null;
+function lookFor(v: Exclude<PlotView, { stage: 'empty' }>): Look {
+    if (v.stage === 'ripe') {
+        return 'ripe';
     }
-    if (v.stage === 'planted') {
-        return 'seed';
-    }
-    return v.stage === 'ripe' ? 'ripe' : growingStage(v.progress);
-}
-
-/** 这株植物大概多高（点击范围和标记的位置用） */
-function plantHeight(flowerId: string, stage: PlantStage): number {
-    if (stage === 'seed') {
-        return 12;
-    }
-    if (stage === 'sprout') {
-        return 22;
-    }
-    const look = lookOf(flowerId);
-    const full = 38 * look.stem * PLANT_SCALE;
-    if (stage === 'young') {
-        return full * 0.6 + 12;
-    }
-    if (stage === 'bud') {
-        return full * 0.85 + 18;
-    }
-    return full + 15 * look.size * PLANT_SCALE * 1.3;
+    return v.stage === 'growing' && v.progress >= 0.5 && art('flowers/bud') ? 'bud' : 'seedling';
 }

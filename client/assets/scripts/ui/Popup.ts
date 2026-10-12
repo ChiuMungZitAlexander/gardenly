@@ -2,7 +2,8 @@
 
 import { Component, Mask, Node, ScrollView, UIOpacity, UITransform, Vec3, _decorator, tween } from 'cc';
 import { drawIcon } from '../art/SceneArt';
-import { ButtonKind, C, TextButton, blocker, box, clickable, paint, panel, popIn, shape, text } from './Kit';
+import { art } from '../art/Sprites';
+import { ButtonKind, C, TextButton, blocker, box, clickable, paint, panel, picture, popIn, shape, text } from './Kit';
 
 const { ccclass } = _decorator;
 
@@ -51,11 +52,23 @@ export class Popup {
         // 底板也要挡住点击，不然点弹窗里面会被当成点了后面暗的地方
         blocker(this.body, w, h);
         if (title) {
-            text(this.body, title, 0, h / 2 - 50, { size: 36, bold: true });
+            const header = art('ui/teal');
+            const width = Math.min(w - 158, Math.max(214, title.length * 36 + 106));
+            if (header) {
+                picture(this.body, 'heading', 0, h / 2 - 48, header, width, 72);
+            }
+            text(this.body, title, header ? -8 : 0, h / 2 - 46, {
+                size: 34, bold: true, color: header ? C.cream : C.ink, fit: width - 86,
+            });
         }
         if (closable) {
             const x = box(this.body, 'close', w / 2 - 48, h / 2 - 48, 72, 72);
-            shape(x, 'icon', 0, 0, (pen) => drawIcon(pen, 'close', 0, 0, 20));
+            shape(x, 'icon', 0, 0, (pen) => {
+                pen.circle(0, 0, 26);
+                pen.fill(C.creamDark);
+                pen.stroke(C.line, 2);
+                drawIcon(pen, 'close', 0, 0, 16);
+            });
             clickable(x, () => this.close());
         }
         popIn(this.body);

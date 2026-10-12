@@ -3,10 +3,10 @@
 // 这样网页、小游戏、原生都是同一套。
 
 import { EventKeyboard, Input, KeyCode, Label, Node, input } from 'cc';
-import { drawFlowerHead } from '../art/FlowerArt';
+import { art } from '../art/Sprites';
 import { SERVERS, ServerEntry } from '../env/Env';
 import { ApiError, LoggedIn, login, sendCode } from '../net/Http';
-import { C, TextButton, box, clickable, color, paint, panel, shape, text } from '../ui/Kit';
+import { C, TextButton, box, clickable, color, paint, panel, picture, text } from '../ui/Kit';
 
 type Field = 'phone' | 'code';
 
@@ -65,12 +65,14 @@ export class LoginView {
 
     private build(h: number): void {
         const top = h / 2;
-        // 标题和两朵花
-        shape(this.node, 'flower', -250, top - 150, (pen) => drawFlowerHead(pen, 'cosmos', 0, 0, 44));
-        shape(this.node, 'flower', 250, top - 150, (pen) => drawFlowerHead(pen, 'daisy', 0, 0, 44));
-        text(this.node, '梦幻花园', 0, top - 150, { size: 84, bold: true, color: C.white, outline: C.greenDark, outlineWidth: 8 });
-
-        const card = panel(this.node, 0, top - 520, 660, 520);
+        const title = art('ui/title');
+        const margin = (h - 1334) / 3;
+        if (title) {
+            picture(this.node, 'title', 0, top - 146 - margin, title, 600, 240);
+        } else {
+            text(this.node, '梦幻花园', 0, top - 146 - margin, { size: 84, bold: true, color: C.cream, outline: C.greenDark, outlineWidth: 8 });
+        }
+        const card = panel(this.node, 0, top - 550 - 2 * margin, 660, 520);
         // 服务器
         text(card, '服务器', -290, 200, { size: 26, color: C.inkSoft, align: 'left' });
         SERVERS.forEach((s, i) => {
@@ -94,13 +96,13 @@ export class LoginView {
         new TextButton(card, '登录', 0, -190, 600, 96, 'green', () => this.submit(), 36);
 
         // 数字键盘
-        const keyW = 226;
-        const keyH = 96;
-        const padTop = -h / 2 + 4 * (keyH + 12) + 24;
+        const keyW = 212;
+        const keyH = 90;
+        const padTop = -h / 2 + 4 * (keyH + 12) + 32;
         KEYS.forEach((key, i) => {
             const x = ((i % 3) - 1) * (keyW + 12);
             const y = padTop - keyH / 2 - Math.floor(i / 3) * (keyH + 12);
-            new TextButton(this.node, key === '<' ? '删除' : key, x, y, keyW, keyH, 'plain', () => this.press(key), 40);
+            new TextButton(this.node, key === '<' ? '删除' : key, x, y, keyW, keyH, 'plain', () => this.press(key), key === '<' ? 32 : 38);
         });
     }
 
@@ -215,8 +217,9 @@ export class LoginView {
         this.drawField(this.phoneBox, 600, this.focus === 'phone');
         this.drawField(this.codeBox, 360, this.focus === 'code');
         const cursor = (field: Field) => (this.focus === field ? '｜' : '');
-        this.phoneLabel.string = this.phone.length > 0 || this.focus === 'phone' ? this.phone + cursor('phone') : '手机号（带国家码）';
-        this.phoneLabel.color = this.phone.length > 0 || this.focus === 'phone' ? color(C.ink) : color(C.inkSoft);
+        const hasNumber = this.phone !== '' && this.phone !== '+';
+        this.phoneLabel.string = hasNumber ? this.phone + cursor('phone') : this.phone + cursor('phone') + ' 手机号（带国家码）';
+        this.phoneLabel.color = color(hasNumber ? C.ink : C.inkSoft);
         this.codeLabel.string = this.code.length > 0 || this.focus === 'code' ? this.code + cursor('code') : '验证码';
         this.codeLabel.color = this.code.length > 0 || this.focus === 'code' ? color(C.ink) : color(C.inkSoft);
         this.codeButton.setText(this.resendIn > 0 ? `${this.resendIn} 秒后重发` : '获取验证码');

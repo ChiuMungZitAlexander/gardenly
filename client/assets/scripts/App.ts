@@ -2,14 +2,16 @@
 
 import { Node, UITransform, sys, view } from 'cc';
 import { drawBackground, drawGrass, drawTree } from './art/SceneArt';
+import { art, loadArt } from './art/Sprites';
 import { CLIENT_VERSION, SERVERS, ServerEntry, wsUrl } from './env/Env';
 import { Game, formatNumber } from './game/Game';
 import { Arrangement, HarvestResult, Millis, PlayerState, Push, Reply, Reward } from './game/Types';
 import { GameSocket } from './net/GameSocket';
 import { ApiError, LoggedIn, fetchConfig, logout } from './net/Http';
-import { C, TextButton, blocker, box, floatUp, paint, panel, shape, text } from './ui/Kit';
+import { C, TextButton, blocker, box, floatUp, paint, panel, picture, setPicture, shape, text } from './ui/Kit';
 import { Popup, Ticker, Toasts, confirm } from './ui/Popup';
 import { GardenView } from './views/GardenView';
+import { PlotMenu } from './views/PlotMenu';
 import { LoginView } from './views/LoginView';
 import { HUD_HEIGHT, Hud, NAV_HEIGHT, NavBar, ORDERS_HEIGHT, OrdersBar } from './views/MainView';
 import { Panel, PanelHost } from './views/PanelKit';
@@ -20,7 +22,6 @@ import { ArrangePanel, MarketPanel } from './views/VasePanels';
 const KEY_SERVER = 'gardenly.server';
 const KEY_PHONE = 'gardenly.phone';
 const KEY_TOKEN = 'gardenly.token';
-const KEY_SEED = 'gardenly.seed';
 
 /** 多久没发过操作就发一个 sync，顺便确认连接还活着 */
 const KEEPALIVE_MS = 20000;
@@ -45,6 +46,8 @@ export class App implements PanelHost {
     private orders: OrdersBar | null = null;
     private nav: NavBar | null = null;
     private panel: Panel | null = null;
+    /** 点地块弹出来的小框 */
+    private plotMenu: PlotMenu | null = null;
     private overlay: Node | null = null;
     /** 遮罩上现在显示的内容；窗口大小变了要照样再显示一遍 */
     private overlayArgs: [string, string | undefined, (() => void) | undefined] | null = null;
@@ -61,10 +64,6 @@ export class App implements PanelHost {
     private closeNotice = '';
     private lastCallAt = 0;
 
-    /** 现在选的种子 */
-    private seed: string | null = null;
-    private shovel = false;
-
     private sinceRefresh = 0;
     private sinceSecond = 0;
 
@@ -75,19 +74,35 @@ export class App implements PanelHost {
     }
 
     start(): void {
-        this.seed = sys.localStorage.getItem(KEY_SEED) || null;
         this.token = sys.localStorage.getItem(KEY_TOKEN) || '';
         this.server = SERVERS.find((s) => s.id === sys.localStorage.getItem(KEY_SERVER)) || null;
-        this.rebuild();
-        if (this.token && this.server) {
-            this.enter();
-        } else {
-            this.showLogin();
-        }
+        // 初次联网读取美术资源可能需要几秒。进度和正式界面在同一画布，加载完成后一起替换。
+        const loading = shape(this.root, 'loading', 0, 0, (pen) => {
+            pen.rect(-2000, -2000, 4000, 4000);
+            pen.fill('#155f56');
+        });
+        const progress = text(loading, '正在布置花园…', 0, -60, { size: 28, color: C.cream, bold: true });
+        const title = picture(loading, 'title', 0, 80, null, 560, 224);
+        loadArt((percent) => {
+            progress.string = `正在布置花园  ${percent}%`;
+            if (!title.active && art('ui/title')) {
+                setPicture(title, art('ui/title'), 560, 224);
+            }
+        }).then(() => {
+            this.rebuild();
+            if (this.token && this.server) {
+                this.enter();
+            } else {
+                this.showLogin();
+            }
+        });
     }
 
     /** 窗口大小变了：整个界面按新的大小重搭一遍 */
     resize(): void {
+        if (!this.screen) {
+            return; // 资源加载完成后会读取最新尺寸
+        }
         const size = view.getVisibleSize();
         if (size.width === this.w && size.height === this.h) {
             return;
@@ -119,17 +134,26 @@ export class App implements PanelHost {
         this.orders = null;
         this.nav = null;
         this.panel = null;
+        this.plotMenu = null;
         this.overlay = null;
 
         this.background = box(this.root, 'background');
-        const horizon = h / 2 - HUD_HEIGHT - 110;
-        paint(this.background, (pen) => drawBackground(pen, w, h, horizon));
-        shape(this.background, 'tree', -310, horizon - 56, (pen) => drawTree(pen, 1.1));
-        shape(this.background, 'tree', -205, horizon - 36, (pen) => drawTree(pen, 0.8, true));
-        shape(this.background, 'tree', 305, horizon - 64, (pen) => drawTree(pen, 1.2, true));
-        shape(this.background, 'tree', 195, horizon - 30, (pen) => drawTree(pen, 0.75));
-        shape(this.background, 'grass', -330, -h / 2 + 430, (pen) => drawGrass(pen, 1.2));
-        shape(this.background, 'grass', 325, -h / 2 + 470, (pen) => drawGrass(pen, 1));
+        const scene = art('riverside');
+        if (scene) {
+            // 按原比例铺满屏幕。长屏裁掉两侧树冠，花坊和草坪留在中央。
+            const { width, height } = scene.originalSize;
+            const scale = Math.max(w / width, h / height);
+            picture(this.background, 'riverside', 0, 0, scene, width * scale, height * scale);
+        } else {
+            const horizon = h / 2 - HUD_HEIGHT - 110;
+            paint(this.background, (pen) => drawBackground(pen, w, h, horizon));
+            shape(this.background, 'tree', -310, horizon - 56, (pen) => drawTree(pen, 1.1));
+            shape(this.background, 'tree', -205, horizon - 36, (pen) => drawTree(pen, 0.8, true));
+            shape(this.background, 'tree', 305, horizon - 64, (pen) => drawTree(pen, 1.2, true));
+            shape(this.background, 'tree', 195, horizon - 30, (pen) => drawTree(pen, 0.75));
+            shape(this.background, 'grass', -330, -h / 2 + 430, (pen) => drawGrass(pen, 1.2));
+            shape(this.background, 'grass', 325, -h / 2 + 470, (pen) => drawGrass(pen, 1));
+        }
 
         this.screen = box(this.root, 'screen', 0, 0, w, h);
         this.layer = box(this.root, 'popups', 0, 0, w, h);
@@ -372,10 +396,9 @@ export class App implements PanelHost {
         this.closePanel();
         this.screen.destroyAllChildren();
         this.login = null;
-        const top = h / 2 - HUD_HEIGHT;
-        const bottom = -h / 2 + NAV_HEIGHT + ORDERS_HEIGHT;
         this.garden = new GardenView(this.screen, this.game, { onPlotTap: (i) => this.onPlotTap(i) });
-        this.garden.node.setPosition(0, (top + bottom) / 2 - 30, 0);
+        // 对准背景草坪中心，底部留出订单折叠签的空间。
+        this.garden.node.setPosition(0, 0.015 * h, 0);
         this.hud = new Hud(this.screen, w, this.game, {
             onOpenMe: () => this.openMe(),
             onOpenDev: () => this.openPanel(new DevPanel(this)),
@@ -389,15 +412,13 @@ export class App implements PanelHost {
         });
         this.orders.node.setPosition(0, -h / 2 + NAV_HEIGHT + ORDERS_HEIGHT / 2, 0);
         this.nav = new NavBar(this.screen, w, {
-            onOpenSeeds: () => this.openSeeds(-1),
+            onOpenSeeds: () => this.openPanel(new SeedPanel(this)),
             onOpenWarehouse: () => this.openPanel(new WarehousePanel(this)),
             onOpenArrange: () => this.openArrange(),
             onOpenMarket: () => this.openPanel(new MarketPanel(this)),
             onOpenLevels: () => this.openPanel(new LevelPanel(this)),
-            onToggleShovel: () => this.toggleShovel(),
         });
         this.nav.node.setPosition(0, -h / 2 + NAV_HEIGHT / 2, 0);
-        this.nav.setShovel(this.shovel);
         this.refresh();
     }
 
@@ -406,12 +427,11 @@ export class App implements PanelHost {
         if (!this.inGame || !this.game.state) {
             return;
         }
-        // 选着的种子不能种了（比如花下架了）就清掉
-        if (this.seed && this.game.flowerStatus(this.seed).kind !== 'ok') {
-            this.seed = null;
-        }
         if (this.garden) {
             this.garden.refresh();
+        }
+        if (this.plotMenu) {
+            this.plotMenu.tick(this.game);
         }
         if (this.hud) {
             this.hud.refresh();
@@ -420,8 +440,6 @@ export class App implements PanelHost {
             this.orders.refresh();
         }
         if (this.nav) {
-            const f = this.seed ? this.game.flower(this.seed) : undefined;
-            this.nav.setSeed(f ? f.id : null, f ? f.name : '');
             this.nav.setMarketDot(this.game.soldCount() > 0);
         }
         if (this.panel) {
@@ -438,6 +456,10 @@ export class App implements PanelHost {
             this.sinceRefresh = 0;
             if (this.garden && this.inGame) {
                 this.garden.refresh();
+            }
+            // 弹出框上的倒计时跟着走；花长熟了框自己关掉
+            if (this.plotMenu) {
+                this.plotMenu.tick(this.game);
             }
         }
         this.sinceSecond += dt;
@@ -506,9 +528,15 @@ export class App implements PanelHost {
 
     // ───────────── 点地块 ─────────────
 
+    /**
+     * 点一块地：
+     * 空地弹出能种的花，点哪个种哪个；种了没浇水的弹出「浇水、铲除」；
+     * 正在长的弹出这朵花的信息和「加速、铲除」；熟了的直接收。
+     */
     private onPlotTap(index: number): void {
         const state = this.game.state;
-        if (!state || !this.garden) {
+        const garden = this.garden;
+        if (!state || !garden) {
             return;
         }
         if (index > state.plots.length) {
@@ -520,31 +548,65 @@ export class App implements PanelHost {
             return;
         }
         const v = this.game.plotView(index);
-        this.garden.pulse(index);
-        if (this.shovel) {
-            if (v.stage === 'planted') {
-                this.call('clear', { plot: index });
-            } else {
-                this.toast(v.stage === 'empty' ? '这块地是空的' : '浇过水的花不能铲');
-            }
+        garden.pulse(index);
+        if (v.stage === 'ripe') {
+            this.harvest(index, v.flowerId);
             return;
         }
+        // 弹出框避开顶部状态栏和底部导航，选花较多时可临时覆盖订单。
+        const span = garden.plotSpan(index);
+        const at = garden.node.position;
+        const spot = { x: at.x + span.x, top: at.y + span.top, bottom: at.y + span.bottom };
+        const bounds = { top: this.h / 2 - HUD_HEIGHT - 8, bottom: -this.h / 2 + NAV_HEIGHT + 8 };
+        const clear = () => {
+            this.closePlotMenu();
+            this.call('clear', { plot: index });
+        };
         if (v.stage === 'empty') {
-            this.plantAt(index);
+            if (!this.game.flowers().some((f) => this.game.flowerStatus(f.id).kind === 'ok')) {
+                this.toast('现在没有能种的花');
+                return;
+            }
+            this.showPlotMenu(
+                PlotMenu.pick(this, this.game, index, spot, bounds, (flowerId) => {
+                    this.call('plant', { plot: index, flower_id: flowerId });
+                }),
+            );
         } else if (v.stage === 'planted') {
-            this.call('water', { plot: index });
-        } else if (v.stage === 'growing') {
-            this.garden.showCountdown(index);
+            this.showPlotMenu(
+                PlotMenu.planted(
+                    this,
+                    index,
+                    spot,
+                    bounds,
+                    () => {
+                        this.closePlotMenu();
+                        this.call('water', { plot: index });
+                    },
+                    clear,
+                ),
+            );
         } else {
-            this.harvest(index, v.flowerId);
+            this.showPlotMenu(PlotMenu.growing(this, this.game, index, v.flowerId, spot, bounds, () => this.toast('加速还没开放'), clear));
         }
     }
 
-    private plantAt(index: number): void {
-        if (this.seed && this.game.flowerStatus(this.seed).kind === 'ok') {
-            this.call('plant', { plot: index, flower_id: this.seed });
-        } else {
-            this.openSeeds(index);
+    private showPlotMenu(menu: PlotMenu): void {
+        const old = this.plotMenu;
+        this.plotMenu = menu;
+        if (old) {
+            old.close();
+        }
+        menu.onClosed = () => {
+            if (this.plotMenu === menu) {
+                this.plotMenu = null;
+            }
+        };
+    }
+
+    private closePlotMenu(): void {
+        if (this.plotMenu) {
+            this.plotMenu.close();
         }
     }
 
@@ -600,25 +662,6 @@ export class App implements PanelHost {
 
     // ───────────── 弹窗 ─────────────
 
-    /** 打开选种子的弹窗。plot 不是 -1 时，选完直接种到那块地上 */
-    private openSeeds(plot: number): void {
-        this.openPanel(
-            new SeedPanel(this, this.seed, (flowerId) => {
-                this.seed = flowerId;
-                sys.localStorage.setItem(KEY_SEED, flowerId);
-                if (this.shovel) {
-                    this.toggleShovel();
-                }
-                this.refresh();
-                if (plot >= 0) {
-                    this.call('plant', { plot, flower_id: flowerId });
-                } else {
-                    this.toast('选好了，点空地播种');
-                }
-            }),
-        );
-    }
-
     private openMe(): void {
         this.openPanel(
             new MePanel(this, {
@@ -629,17 +672,8 @@ export class App implements PanelHost {
         );
     }
 
-    private toggleShovel(): void {
-        this.shovel = !this.shovel;
-        if (this.nav) {
-            this.nav.setShovel(this.shovel);
-        }
-        if (this.shovel) {
-            this.toast('铲除模式：点没浇水的地铲掉种子，再点一次按钮退出');
-        }
-    }
-
     private openPanel(panelView: Panel): void {
+        this.closePlotMenu();
         const old = this.panel;
         this.panel = panelView;
         if (old && old !== panelView) {
@@ -658,6 +692,7 @@ export class App implements PanelHost {
     }
 
     private closePanel(): void {
+        this.closePlotMenu();
         if (this.panel) {
             const p = this.panel;
             this.panel = null;
